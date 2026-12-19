@@ -76,3 +76,7 @@ The authoritative byte-level specification lives in [docs/wire-format.md](docs/w
 - **Scoped Offline Service Worker (`public/sw.js`):**
   - Strictly scoped to same-origin, non-`Range` requests (`/data/manifest.json` and `/data/{runId}/(fFFF|run).bin`), never intercepting cross-origin `@cosmkiwi/anz-address` Range requests.
   - Guards all `cache.put()` calls with `res.status === 200`, prunes old `runId` keys on manifest refresh, and returns a clean `503` `Response` on offline miss.
+- **Interaction Engineering Principles:**
+  - **60 FPS interaction over clever caching:** Never throttle playback below smooth `rAF` or add reactive main-thread caches that add scrub lag.
+  - **Velocity-aware ergonomics:** Fast scrubbing glides frictionlessly (`> 35 h/s` bypasses detents); slow scrubbing snaps gently to `Now`, NZ midnights, and NZ noons; isobar labels anchor to fixed meridians so they glide without jitter.
+  - **NZ-first time & kiosk resilience:** All UI dates/days are DST-safe `Pacific/Auckland` (`TimeJump` natural language + `d0`/`d1`), `visibilitychange` auto-pauses hidden tabs, telemetry uses fixed-width `tabular-nums`, and `manifest.json` auto-refreshes every 15 minutes.

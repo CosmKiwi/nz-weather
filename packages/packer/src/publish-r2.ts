@@ -6,7 +6,8 @@ import type { BundleEntry, WeatherManifest } from "@cosmkiwi/nz-weather";
 export type TransportEncoding = "gzip" | "br" | "identity";
 
 export interface R2PublishConfig {
-  readonly accountId: string;
+  readonly accountId?: string;
+  readonly endpoint?: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
   readonly bucket: string;
@@ -24,17 +25,20 @@ export interface ObjectWriter {
 }
 
 export function readR2ConfigFromEnv(): R2PublishConfig {
-  const accountId = process.env.R2_ACCOUNT_ID;
+  const accountId = process.env.R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID;
+  const endpoint =
+    process.env.R2_ENDPOINT ||
+    (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : undefined);
   const accessKeyId = process.env.R2_ACCESS_KEY_ID;
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucket = process.env.R2_BUCKET ?? "nz-weather-data";
+  const bucket = process.env.R2_BUCKET || "nz-weather-data";
 
-  if (!accountId || !accessKeyId || !secretAccessKey) {
+  if (!endpoint || !accessKeyId || !secretAccessKey) {
     throw new Error(
-      "Missing R2 credentials: set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY",
+      "Missing R2 credentials: set R2_ENDPOINT (or CLOUDFLARE_ACCOUNT_ID / R2_ACCOUNT_ID), R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY",
     );
   }
-  return { accountId, accessKeyId, secretAccessKey, bucket };
+  return { accountId, endpoint, accessKeyId, secretAccessKey, bucket };
 }
 
 export function encodeTransportPayload(raw: Uint8Array, encoding: TransportEncoding): Uint8Array {
@@ -67,11 +71,17 @@ export async function publishRunToR2(
   const writer: ObjectWriter =
     writerOverride ??
     (() => {
+      const endpoint =
+        config.endpoint ||
+        (config.accountId ? `https://${config.accountId}.r2.cloudflarestorage.com` : undefined);
+      if (!endpoint) {
+        throw new Error("R2PublishConfig requires either endpoint or accountId");
+      }
       const client = new S3Client({
         accessKeyId: config.accessKeyId,
         secretAccessKey: config.secretAccessKey,
         bucket: config.bucket,
-        endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+        endpoint,
       });
       return {
         async write(key, data, options) {

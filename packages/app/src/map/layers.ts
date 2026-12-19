@@ -153,8 +153,8 @@ export function drawIsobars(
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  const labels: Array<{ x: number; y: number; text: string }> = [];
-  const minLabelDistSq = 72 * 72;
+  const rawLabels: Array<{ x: number; y: number; hpa: number; priority: number }> = [];
+  const anchorLons = [156, 166, 176, 184] as const;
 
   for (let l = 0; l < numLines; l++) {
     const start = lineOffsets[l]!;
@@ -166,31 +166,74 @@ export function drawIsobars(
     ctx.lineWidth = hpa % 20 === 0 ? 1.9 : 1.25;
 
     ctx.beginPath();
+    let maxLat = -90;
+    let maxLatLon = 0;
+    let placedOnAnchor = false;
+
     for (let v = start; v < end; v++) {
-      const [x, y] = proj.project(vertices[v * 2]!, vertices[v * 2 + 1]!);
+      const lon = vertices[v * 2]!;
+      const lat = vertices[v * 2 + 1]!;
+      const [x, y] = proj.project(lon, lat);
       if (v === start) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
+
+      if (lat > maxLat) {
+        maxLat = lat;
+        maxLatLon = lon;
+      }
+
+      // Geometrically stable label placement: exact sub-pixel crossing of fixed anchor meridians
+      if (count >= 10 && v > start) {
+        const prevLon = vertices[(v - 1) * 2]!;
+        const prevLat = vertices[(v - 1) * 2 + 1]!;
+        if (prevLon !== lon) {
+          const minX = prevLon < lon ? prevLon : lon;
+          const maxX = prevLon < lon ? lon : prevLon;
+          for (let aIdx = 0; aIdx < anchorLons.length; aIdx++) {
+            const anchor = anchorLons[aIdx]!;
+            if (anchor >= minX && anchor < maxX) {
+              const frac = (anchor - prevLon) / (lon - prevLon);
+              const crossLat = prevLat + (lat - prevLat) * frac;
+              const [lx, ly] = proj.project(anchor, crossLat);
+              if (
+                lx > proj.offsetX + 28 &&
+                lx < proj.offsetX + proj.drawWidth - 28 &&
+                ly > proj.offsetY + 18 &&
+                ly < proj.offsetY + proj.drawHeight - 18
+              ) {
+                rawLabels.push({ x: lx, y: ly, hpa, priority: aIdx });
+                placedOnAnchor = true;
+              }
+            }
+          }
+        }
+      }
     }
     ctx.stroke();
 
-    // Place well-spaced inline pressure labels along longer contours
-    if (count >= 12) {
-      const step = Math.max(45, Math.floor(count / 3));
-      for (let idx = start + Math.min(20, count >> 1); idx < end - 8; idx += step) {
-        const [lx, ly] = proj.project(vertices[idx * 2]!, vertices[idx * 2 + 1]!);
-        if (
-          lx <= proj.offsetX + 28 ||
-          lx >= proj.offsetX + proj.drawWidth - 28 ||
-          ly <= proj.offsetY + 18 ||
-          ly >= proj.offsetY + proj.drawHeight - 18
-        ) {
-          continue;
-        }
-        const overlaps = labels.some((p) => (p.x - lx) ** 2 + (p.y - ly) ** 2 < minLabelDistSq);
-        if (!overlaps) {
-          labels.push({ x: lx, y: ly, text: String(hpa) });
-        }
+    // Fallback for compact closed rings that don't cross an anchor meridian: northernmost crest
+    if (!placedOnAnchor && count >= 16) {
+      const [lx, ly] = proj.project(maxLatLon, maxLat);
+      if (
+        lx > proj.offsetX + 28 &&
+        lx < proj.offsetX + proj.drawWidth - 28 &&
+        ly > proj.offsetY + 18 &&
+        ly < proj.offsetY + proj.drawHeight - 18
+      ) {
+        rawLabels.push({ x: lx, y: ly, hpa, priority: 10 });
       }
+    }
+  }
+
+  // Deterministic ordering so label collision winners never flip-flop between adjacent frames
+  rawLabels.sort((a, b) => a.hpa - b.hpa || a.priority - b.priority || a.y - b.y);
+
+  const labels: Array<{ x: number; y: number; text: string }> = [];
+  const minLabelDistSq = 60 * 60;
+  for (const cand of rawLabels) {
+    const overlaps = labels.some((p) => (p.x - cand.x) ** 2 + (p.y - cand.y) ** 2 < minLabelDistSq);
+    if (!overlaps) {
+      labels.push({ x: cand.x, y: cand.y, text: String(cand.hpa) });
     }
   }
 

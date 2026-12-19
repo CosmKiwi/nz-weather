@@ -6,7 +6,7 @@
 - [x] Pure-Rust `grib2-crop` (`grib 0.21.1` `wasm-default`, zero C/Fortran deps) with `Template0` grid geometry validation and `prod_def().iter()` Template `4.8` parsing.
 - [x] Concurrent 6-hour-pair 10-day GFS packer (`f000..f240`, 81 frames + `run.bin` bundle) + atomic R2 publisher (`gzip` default) + `.github/workflows/ingest-gfs.yml`.
 - [x] Cloudflare Worker (`packages/worker`) serving `/data/*` (`GET`/`HEAD`), `/api/point`, JSON-RPC 2.0 `/mcp`, and `/llms.txt`.
-- [x] Offline-ready Svelte 5 PWA (`packages/app`) with `@cosmkiwi/edge-spatial-wasm@0.2.8` (`verticesF32`) 60 FPS synoptic scrubber, Southern Hemisphere wind barbs, `H`/`L` centers, and `@cosmkiwi/anz-address-svelte` street pinning.
+- [x] Offline-ready Svelte 5 PWA (`packages/app`) with `@cosmkiwi/edge-spatial-wasm@0.2.8` (`verticesF32`) 60 FPS synoptic scrubber, Southern Hemisphere wind barbs, `H`/`L` centers, NZ natural-language `TimeJump` popover (`d0`/`d1`, `+24h`, `Sat morning`, `25/12`, DST-safe `Pacific/Auckland`), and `@cosmkiwi/anz-address-svelte` street pinning.
 - [x] Full security, memory, dependency, and test audit ([ISSUES.md](ISSUES.md) — 37 Bun tests + 3 Rust tests + GitHub Actions CI).
 - [x] Unified CosmKiwi documentation & Agent Experience pipeline (`README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `AGENTS.md`, `docs/*.md`, `llms.txt`, TypeDoc + GitHub Pages).
 
@@ -17,7 +17,7 @@
 - [ ] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE"]`) and add `THIRD_PARTY_NOTICES.md` matching `bun-polars` and `anz-address`.
 - [ ] **In-Memory `grib2-crop --batch` Mode:** Use `grib::from_bytes()` over stdin/stdout to eliminate ~320 per-run process spawns and temp `.grib2` disk I/O in `packages/packer`.
 - [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
-- [ ] **Automated Worker & PWA Deploy Workflow:** Deploy `packages/worker` (Wrangler) and `packages/app` (Cloudflare Pages / Workers Assets) on release tags.
+- [ ] **Automated Worker + PWA Deploy (Single-Origin `[assets]`):** Serve `packages/app/dist` directly from `packages/worker` via Cloudflare Workers `[assets]` (keeping `/`, `/data/*`, `/api/point`, `/mcp`, and `/llms.txt` on one origin so `sw.js` offline caching works out of the box), deployed automatically via `.github/workflows/release.yml`.
 - [ ] **Higher-Resolution Coastline:** Offline pre-compile a simplified Natural Earth / LINZ NZ+Tasman coastline (~10–15 KB) using `@cosmkiwi/bun-polars` `df.simplify(..., { algorithm: "vw", preserveTopology: true })` + `df.geometryBounds()` (filtering sub-pixel islets and normalizing Chatham Islands longitudes `lon < 0 ? lon + 360 : lon`).
 
 ---

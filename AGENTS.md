@@ -47,6 +47,20 @@ nz-weather/
 
 ---
 
+## Interaction Engineering Principles (`packages/app`)
+
+Performance engineering (e.g., making `contourPolygonsFromGrid` 17× faster) and interaction engineering (how the app *feels*) are distinct. Follow these guardrails when modifying the PWA:
+
+1. **60 FPS interaction takes priority over clever caching:** Do not introduce main-thread geometry LRU caches or playback FPS throttling that fight Svelte 5's reactive cycle or make scrubbing/playback feel steppy.
+2. **Fast gestures should never feel constrained:** Velocity-gate magnetic scrubber detents (`> 35 forecast hours/sec` bypasses snapping) so rapid back-and-forth scrubbing stays completely frictionless.
+3. **Slow gestures should offer intelligent assistance:** Gentle magnetic detents on **Now**, **NZ Midnight**, and **NZ Noon** + clickable day ticks and natural-language `TimeJump` assist deliberate navigation.
+4. **Forecast time should always be understandable in NZ local time:** Display `Pacific/Auckland` dates/times with DST-safe conversions and human offsets (`+24h`, `d0`/`d1`, `tomorrow 6pm`), never raw UTC-only indices or GRIB2 jargon (`f024`) in primary UI.
+5. **Background activity should never compromise foreground responsiveness:** Stream Wave 2 frames off the critical path, auto-pause `rAF` on `visibilitychange`, and refresh `manifest.json` quietly every 15 minutes.
+6. **Performance instrumentation should never destabilise rendering:** Keep telemetry overlays fixed-width with `font-variant-numeric: tabular-nums` and throttled display updates so digits never jitter or shift layout.
+7. **Never optimise for benchmark numbers at the expense of perceived performance.**
+
+---
+
 ## Verification Commands
 
 Run these before committing any change:

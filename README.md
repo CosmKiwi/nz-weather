@@ -34,6 +34,16 @@ flowchart LR
 
 ---
 
+## Highlights (`v0.1.0`)
+
+- **Streaming 10-Day GFS Ingest:** Parallel 6-hour-pair packer (`f000..f240`, 81 frames) skipping ~99.4% of global GRIB2 files via `.idx` + HTTP `206` Range requests, decoded in pure Rust (`grib 0.21.1` `wasm-default`, zero C/Fortran deps), normalized to 3-hr incremental precip, and published atomically to R2 (`gzip` default).
+- **60 FPS Synoptic Engine:** Web Worker powered by `@cosmkiwi/edge-spatial-wasm@0.2.8` (`verticesF32` zero-copy `Transferable` handoff) rendering MetVUW-style 6-hr rainfall wash, meridian-anchored smooth 4 hPa red isobars, synoptic `H`/`L` centers, and stride-thinned Southern Hemisphere WMO wind barbs.
+- **NZ-First Time Navigation & Interaction Polish:** Natural-language `TimeJump` popover (`tomorrow 6pm`, `Sat morning`, `25/12`, `d0`/`d1`, `+24h`, DST-safe `Pacific/Auckland`), clickable NZ midnight day ticks, velocity-gated magnetic scrubber detents (frictionless fast scrub, gentle slow snap), and fixed-width `tabular-nums` perf telemetry.
+- **Zero-API-Key Address Pinning & Kiosk Resilience:** Local NZ address search via `@cosmkiwi/anz-address-svelte`, antimeridian-safe Chatham Islands support (`-176.55° == 183.45°`), scoped offline PWA service worker (`sw.js`), `visibilitychange` auto-pause, and 15-minute background `manifest.json` refresh.
+- **Edge REST, MCP & Agent Docs:** Zero-WASM `/api/point`, JSON-RPC 2.0 `/mcp` (`nz_weather_manifest`, `nz_weather_point_forecast`), `/llms.txt`, and GitHub Pages TypeDoc site.
+
+---
+
 ## Quick Start
 
 ### 1. Build `grib2-crop` & Pack a Live 10-Day GFS Run
@@ -65,7 +75,7 @@ curl -X POST "https://<your-worker>/mcp" \
 ## Verification
 
 ```bash
-bun test                                                              # 37 Bun tests (core, packer, worker, app)
+bun test                                                              # 47 Bun tests (core, packer, worker, app, consistency)
 cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml # 3 Rust tests
 bun run typecheck                                                     # tsc across core, packer, worker + Vite PWA build
 ```

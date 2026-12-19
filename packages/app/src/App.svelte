@@ -2,9 +2,16 @@
   import { onDestroy, onMount } from "svelte";
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
   import { windFromUV, type WeatherManifest } from "@cosmkiwi/nz-weather";
+  import TimeJump from "./components/TimeJump.svelte";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
   import type { MapProjection } from "./map/projection.ts";
   import { renderSynopticCanvas } from "./map/renderer.ts";
+  import {
+    getNowHourFloat,
+    nzWallClockToUtcMs,
+    utcMsToNzParts,
+    type ForecastWindow,
+  } from "./time/parse-forecast-time.ts";
   import type {
     IsolinePayload,
     PinSample,
@@ -30,6 +37,8 @@
   let windStride = $state<number>(5);
   let showTelemetry = $state<boolean>(true);
   let pinPanelOpen = $state<boolean>(true);
+  let aboutOpen = $state<boolean>(false);
+  let timeJumpOpen = $state<boolean>(false);
 
   let pin = $state<{ lon: number; lat: number; label: string } | null>({
     lon: 174.7762,
@@ -54,13 +63,139 @@
   let pendingCompute = false;
   let rafId = 0;
   let lastPlayTs = 0;
+  let lastTelemetryUpdateTs = 0;
+  let pausedByVisibility = false;
+  const MANIFEST_REFRESH_MS = 15 * 60 * 1000;
 
   let minHour = $derived(loadedHours.length ? loadedHours[0]! : 0);
   let maxHour = $derived(loadedHours.length ? loadedHours[loadedHours.length - 1]! : 24);
   let totalExpectedFrames = $derived(manifest?.frames.length ?? 0);
+  let totalMaxHour = $derived(
+    manifest && manifest.frames.length > 0
+      ? manifest.frames[manifest.frames.length - 1]!.hour
+      : maxHour,
+  );
+  let forecastWindow = $derived.by((): ForecastWindow | null => {
+    if (!manifest) return null;
+    return {
+      issuedAtMs: Date.parse(manifest.issuedAt),
+      minHour,
+      maxHour,
+      totalMaxHour,
+    };
+  });
   let isStreaming = $derived(
     totalExpectedFrames > 0 && loadedHours.length < totalExpectedFrames,
   );
+
+  interface ScrubberTick {
+    readonly hour: number;
+    readonly pct: number;
+    readonly label: string;
+    readonly kind: "midnight" | "noon" | "now";
+  }
+
+  let scrubberTicks = $derived.by((): ScrubberTick[] => {
+    if (!manifest || maxHour <= minHour) return [];
+    const issuedMs = Date.parse(manifest.issuedAt);
+    const span = maxHour - minHour;
+    const startMs = issuedMs + minHour * 3600_000;
+    const endMs = issuedMs + maxHour * 3600_000;
+
+    const ticks: ScrubberTick[] = [];
+    const startNz = utcMsToNzParts(startMs);
+    const dayFmt = new Intl.DateTimeFormat("en-NZ", {
+      timeZone: "Pacific/Auckland",
+      weekday: "short",
+      day: "numeric",
+    });
+
+    // Walk NZ calendar days across the loaded window
+    for (let d = 0; d <= 12; d++) {
+      const dt = new Date(Date.UTC(startNz.year, startNz.month - 1, startNz.day + d));
+      const y = dt.getUTCFullYear();
+      const mo = dt.getUTCMonth() + 1;
+      const day = dt.getUTCDate();
+
+      const midnightMs = nzWallClockToUtcMs(y, mo, day, 0, 0);
+      if (midnightMs >= startMs && midnightMs <= endMs) {
+        const h = Math.round(((midnightMs - issuedMs) / 3600_000) * 10) / 10;
+        ticks.push({
+          hour: h,
+          pct: ((h - minHour) / span) * 100,
+          label: dayFmt.format(new Date(midnightMs)),
+          kind: "midnight",
+        });
+      }
+
+      const noonMs = nzWallClockToUtcMs(y, mo, day, 12, 0);
+      if (noonMs >= startMs && noonMs <= endMs) {
+        const h = Math.round(((noonMs - issuedMs) / 3600_000) * 10) / 10;
+        ticks.push({
+          hour: h,
+          pct: ((h - minHour) / span) * 100,
+          label: `${dayFmt.format(new Date(noonMs))} Noon`,
+          kind: "noon",
+        });
+      }
+    }
+
+    if (forecastWindow) {
+      const nowH = getNowHourFloat(forecastWindow);
+      if (nowH > minHour && nowH < maxHour) {
+        ticks.push({
+          hour: nowH,
+          pct: ((nowH - minHour) / span) * 100,
+          label: "Now",
+          kind: "now",
+        });
+      }
+    }
+
+    return ticks;
+  });
+
+  let snappedTick = $state<ScrubberTick | null>(null);
+  let lastScrubRaw = 0;
+  let lastScrubTs = 0;
+
+  function handleScrubberInput(event: Event) {
+    const raw = Number((event.currentTarget as HTMLInputElement).value);
+    if (playing) stopPlay();
+
+    const now = performance.now();
+    const dtSec = lastScrubTs > 0 ? Math.max(0.008, (now - lastScrubTs) / 1000) : 1;
+    const speedHoursPerSec = lastScrubTs > 0 ? Math.abs(raw - lastScrubRaw) / dtSec : 0;
+    lastScrubRaw = raw;
+    lastScrubTs = now;
+
+    // Bypass magnetic detents during fast back-and-forth scrubbing (> 35 forecast hours/sec)
+    if (speedHoursPerSec > 35) {
+      hourFloat = raw;
+      snappedTick = null;
+      return;
+    }
+
+    // Gentle magnetic detent when scrubbing slowly near Now, NZ midnights, or NZ noons
+    const snapRadius = Math.max(0.5, (maxHour - minHour) * 0.008);
+    let best: ScrubberTick | null = null;
+    let bestDist = snapRadius;
+    for (const t of scrubberTicks) {
+      const dist = Math.abs(raw - t.hour);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = t;
+      }
+    }
+
+    if (best) {
+      hourFloat = best.hour;
+      snappedTick = best;
+    } else {
+      hourFloat = raw;
+      snappedTick = null;
+    }
+  }
 
   let isStale = $derived.by(() => {
     if (!manifest) return false;
@@ -81,7 +216,18 @@
       hour12: false,
       timeZoneName: "short",
     }).format(dt);
-    return `${nz} (f${hourFloat.toFixed(1).padStart(4, "0")}h)`;
+    return `${nz} (+${hourFloat.toFixed(1)}h)`;
+  });
+
+  let nzScrubberDayBadge = $derived.by(() => {
+    if (!manifest) return `+${hourFloat.toFixed(1)}h`;
+    const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
+    const dayStr = new Intl.DateTimeFormat("en-NZ", {
+      timeZone: "Pacific/Auckland",
+      weekday: "short",
+      day: "numeric",
+    }).format(new Date(validMs));
+    return `${dayStr} · +${hourFloat.toFixed(1)}h`;
   });
 
   let pinWind = $derived.by(() => {
@@ -165,23 +311,34 @@
     if (lastPlayTs === 0) lastPlayTs = ts;
     const dtSec = (ts - lastPlayTs) / 1000;
     lastPlayTs = ts;
-    // Scrub at ~3 forecast hours per second for smooth 60 FPS demonstration
-    // ($effect reacts to hourFloat and drives requestCompute() once per tick)
+    // Smooth 60 FPS continuous playback (~3 forecast hours/sec)
     let next = hourFloat + dtSec * 3.0;
     if (next > maxHour) next = minHour;
     hourFloat = next;
     rafId = requestAnimationFrame(tickPlay);
   }
 
-  function togglePlay() {
-    playing = !playing;
-    if (playing) {
-      lastPlayTs = 0;
-      rafId = requestAnimationFrame(tickPlay);
-    } else if (rafId) {
+  function stopPlay() {
+    playing = false;
+    if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
     }
+  }
+
+  function togglePlay() {
+    if (playing) {
+      stopPlay();
+    } else {
+      playing = true;
+      lastPlayTs = 0;
+      rafId = requestAnimationFrame(tickPlay);
+    }
+  }
+
+  function handleTimeJump(targetHour: number) {
+    if (playing) stopPlay();
+    hourFloat = targetHour;
   }
 
   $effect(() => {
@@ -195,8 +352,28 @@
   });
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (event.code === "Escape") {
+      if (timeJumpOpen) {
+        timeJumpOpen = false;
+        return;
+      }
+      if (aboutOpen) {
+        aboutOpen = false;
+        return;
+      }
+    }
     const tag = (event.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (
+      (event.code === "KeyT" || event.key === "/") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      if (forecastWindow) timeJumpOpen = true;
+      return;
+    }
     if (event.code === "Space") {
       event.preventDefault();
       togglePlay();
@@ -213,12 +390,28 @@
 
   onMount(async () => {
     const onResize = () => redrawCanvas();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (playing) {
+          pausedByVisibility = true;
+          stopPlay();
+        }
+      } else if (pausedByVisibility) {
+        pausedByVisibility = false;
+        playing = true;
+        lastPlayTs = 0;
+        rafId = requestAnimationFrame(tickPlay);
+      }
+    };
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
     try {
       const dataBase = (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "/data";
-      const res = await fetch(`${dataBase}/manifest.json`);
+      const res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
       if (!res.ok) {
         throw new Error(
           `Could not load ${dataBase}/manifest.json (HTTP ${res.status}). Run "bun run pack:run" first.`,
@@ -226,6 +419,46 @@
       }
       const m = (await res.json()) as WeatherManifest;
       manifest = m;
+      if (m.frames.length > 0) {
+        const lastH = m.frames[m.frames.length - 1]!.hour;
+        hourFloat = getNowHourFloat({
+          issuedAtMs: Date.parse(m.issuedAt),
+          minHour: m.frames[0]!.hour,
+          maxHour: Math.min(48, lastH),
+          totalMaxHour: lastH,
+        });
+      }
+
+      const streamFramesForManifest = async (targetManifest: WeatherManifest) => {
+        const wave1 = targetManifest.frames.filter((f) => f.hour <= 48);
+        const wave2 = targetManifest.frames.filter((f) => f.hour > 48);
+
+        const fetchBatch = async (
+          list: typeof targetManifest.frames,
+          concurrency: number,
+        ) => {
+          let idx = 0;
+          const runWorker = async () => {
+            while (idx < list.length) {
+              if (manifest?.runId !== targetManifest.runId) return;
+              const f = list[idx++]!;
+              const r = await fetch(`${dataBase}/${f.path}`);
+              if (!r.ok) continue;
+              const buf = await r.arrayBuffer();
+              worker?.postMessage(
+                { type: "loadFrame", hour: f.hour, buffer: buf } satisfies WorkerRequest,
+                [buf],
+              );
+            }
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()),
+          );
+        };
+
+        await fetchBatch(wave1, 4);
+        await fetchBatch(wave2, 4);
+      };
 
       worker = new Worker(new URL("./worker/spatial.worker.ts", import.meta.url), {
         type: "module",
@@ -235,38 +468,9 @@
         const msg = event.data;
         if (msg.type === "ready") {
           spatialVersion = msg.spatialCoreVersion;
-          // Progressive 2-wave streaming:
-          // Wave 1 (f000..f048) loads first for instant 48-hr interactivity,
-          // Wave 2 (f051..f240) streams in background with bounded concurrency.
-          void (async () => {
-            const wave1 = m.frames.filter((f) => f.hour <= 48);
-            const wave2 = m.frames.filter((f) => f.hour > 48);
-
-            const fetchBatch = async (
-              list: typeof m.frames,
-              concurrency: number,
-            ) => {
-              let idx = 0;
-              const runWorker = async () => {
-                while (idx < list.length) {
-                  const f = list[idx++]!;
-                  const r = await fetch(`${dataBase}/${f.path}`);
-                  if (!r.ok) continue;
-                  const buf = await r.arrayBuffer();
-                  worker?.postMessage(
-                    { type: "loadFrame", hour: f.hour, buffer: buf } satisfies WorkerRequest,
-                    [buf],
-                  );
-                }
-              };
-              await Promise.all(
-                Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()),
-              );
-            };
-
-            await fetchBatch(wave1, 4);
-            await fetchBatch(wave2, 4);
-          })();
+          if (manifest) {
+            void streamFramesForManifest(manifest);
+          }
         } else if (msg.type === "frameLoaded") {
           loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
           if (loadedHours.length === 1 || msg.hour === 6) {
@@ -279,8 +483,12 @@
           windBarbs = msg.windBarbs;
           centers = msg.centers;
           pinSample = msg.pinSample;
-          telemetry = msg.telemetry;
           redrawCanvas();
+          const now = performance.now();
+          if (!pendingCompute || now - lastTelemetryUpdateTs >= 180) {
+            telemetry = msg.telemetry;
+            lastTelemetryUpdateTs = now;
+          }
           if (pendingCompute) {
             requestCompute();
           }
@@ -291,13 +499,37 @@
       };
 
       worker.postMessage({ type: "init", manifest: m } satisfies WorkerRequest);
+
+      // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
+      refreshTimer = setInterval(() => {
+        if (document.hidden || !manifest || !worker) return;
+        void (async () => {
+          try {
+            const r = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
+            if (!r.ok) return;
+            const nextM = (await r.json()) as WeatherManifest;
+            if (
+              nextM.runId !== manifest?.runId ||
+              nextM.frames.length > (manifest?.frames.length ?? 0)
+            ) {
+              manifest = nextM;
+              loadedHours = [];
+              worker?.postMessage({ type: "init", manifest: nextM } satisfies WorkerRequest);
+            }
+          } catch {
+            // Keep current run on transient network errors
+          }
+        })();
+      }, MANIFEST_REFRESH_MS);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
     return () => {
+      if (refreshTimer) clearInterval(refreshTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   });
 
@@ -319,7 +551,13 @@
       {/if}
     </div>
 
-    <div class="valid-time">{validTimeLabel}</div>
+    <TimeJump
+      {validTimeLabel}
+      {hourFloat}
+      window={forecastWindow}
+      bind:open={timeJumpOpen}
+      onJump={handleTimeJump}
+    />
 
     <div class="controls">
       <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
@@ -414,23 +652,129 @@
     {/if}
   </main>
 
-  <footer class="scrubber-bar">
-    <button class="play-btn" onclick={togglePlay}>
-      {playing ? "Pause" : "Play"}
-    </button>
-    <input
-      class="scrubber"
-      type="range"
-      min={minHour}
-      max={maxHour}
-      step="0.1"
-      bind:value={hourFloat}
-    />
-    {#if isStreaming}
-      <span class="stream-badge">{loadedHours.length}/{totalExpectedFrames}</span>
-    {/if}
-    <span class="hour-badge">D{Math.floor(hourFloat / 24) + 1} · +{hourFloat.toFixed(1)}h</span>
+  <footer class="bottom-chrome">
+    <div class="scrubber-bar">
+      <button class="play-btn" onclick={togglePlay}>
+        {playing ? "Pause" : "Play"}
+      </button>
+      <div class="scrubber-wrap">
+        <div class="tick-track" aria-hidden="true">
+          {#each scrubberTicks as tick}
+            {#if tick.kind === "midnight"}
+              <button
+                type="button"
+                class="tick midnight"
+                class:snapped={snappedTick?.hour === tick.hour}
+                style:left="{tick.pct}%"
+                onclick={() => handleTimeJump(tick.hour)}
+                title="{tick.label} 00:00 NZ"
+              >
+                <span class="tick-lbl">{tick.label}</span>
+              </button>
+            {:else if tick.kind === "now"}
+              <span
+                class="tick now-tick"
+                class:snapped={snappedTick?.hour === tick.hour}
+                style:left="{tick.pct}%"
+                title="Now"
+              ></span>
+            {/if}
+          {/each}
+        </div>
+        <input
+          class="scrubber"
+          class:is-snapped={snappedTick !== null}
+          type="range"
+          min={minHour}
+          max={maxHour}
+          step="0.1"
+          value={hourFloat}
+          oninput={handleScrubberInput}
+          onpointerup={() => {
+            snappedTick = null;
+            lastScrubTs = 0;
+          }}
+        />
+        {#if snappedTick}
+          <div class="snap-hint" style:left="{snappedTick.pct}%">
+            {snappedTick.kind === "midnight" ? `${snappedTick.label} 00:00` : snappedTick.label}
+          </div>
+        {/if}
+      </div>
+      {#if isStreaming}
+        <span class="stream-badge">{loadedHours.length}/{totalExpectedFrames}</span>
+      {/if}
+      <span class="hour-badge">{nzScrubberDayBadge}</span>
+    </div>
+
+    <div class="legal-bar">
+      <span>
+        © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT)
+      </span>
+      <span class="sep">·</span>
+      <span>Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
+      <span class="sep">·</span>
+      <span>Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <button class="legal-btn" onclick={() => (aboutOpen = true)}>Disclaimer & Licenses</button>
+    </div>
   </footer>
+
+  {#if aboutOpen}
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) aboutOpen = false;
+      }}
+    >
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="about-title">
+        <div class="modal-header">
+          <h2 id="about-title">Disclaimer, Attribution & Licenses</h2>
+          <button class="modal-close" onclick={() => (aboutOpen = false)} aria-label="Close">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <section>
+            <h3>Forecast Resolution &amp; Safety Disclaimer</h3>
+            <p>
+              All values shown are bilinearly interpolated from the <strong>NOAA/NCEP GFS 0.25°</strong>
+              numerical weather prediction grid (~21 × 28 km resolution at 41°S). They are
+              <strong>not</strong> terrain-adjusted local forecasts or station observations, and must
+              <strong>not</strong> be used for aviation, marine, or life-safety decisions. For official
+              New Zealand weather forecasts and severe weather warnings, consult
+              <a href="https://www.metservice.com/" target="_blank" rel="noopener noreferrer">MetService</a>.
+            </p>
+          </section>
+
+          <section>
+            <h3>Data Attribution</h3>
+            <ul>
+              <li>
+                <strong>Weather Model Data:</strong> Sourced from NOAA/NCEP Global Forecast System
+                (GFS 0.25°, <code>noaa-gfs-bdp-pds</code>), Public Domain.
+              </li>
+              <li>
+                <strong>Address Autocomplete:</strong> Powered by
+                <a href="https://github.com/CosmKiwi/anz-address" target="_blank" rel="noopener noreferrer">@cosmkiwi/anz-address</a>.
+                Contains data sourced from the LINZ Data Service licensed for reuse under
+                <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+              </li>
+            </ul>
+          </section>
+
+          <section>
+            <h3>Copyright &amp; Open-Source License</h3>
+            <p>
+              © 2026 CosmKiwi. Software licensed under the <strong>MIT License</strong>.
+              <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+              ·
+              <a href="https://cosmkiwi.github.io/nz-weather/" target="_blank" rel="noopener noreferrer">Documentation</a>
+            </p>
+          </section>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -470,12 +814,6 @@
   .pill.stale {
     background: #7f1d1d;
     color: #fecaca;
-  }
-
-  .valid-time {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 600;
-    color: #e2e8f0;
   }
 
   .controls {
@@ -637,22 +975,157 @@
     position: absolute;
     bottom: 12px;
     right: 12px;
+    width: 330px;
     background: rgba(15, 23, 42, 0.85);
     color: #e2e8f0;
     padding: 6px 10px;
     border-radius: 6px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
     line-height: 1.45;
+    white-space: nowrap;
+  }
+
+  .bottom-chrome {
+    background: #0f172a;
+    border-top: 1px solid #1e293b;
   }
 
   .scrubber-bar {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 10px 14px;
+    padding: 8px 14px 6px;
+  }
+
+  .legal-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 14px 7px;
+    font-size: 11px;
+    color: #94a3b8;
+    border-top: 1px solid rgba(30, 41, 59, 0.8);
+  }
+
+  .legal-bar a {
+    color: #cbd5e1;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .legal-bar .sep {
+    color: #475569;
+  }
+
+  .legal-btn {
+    margin-left: auto;
+    background: transparent;
+    color: #93c5fd;
+    border: 1px solid rgba(147, 197, 253, 0.3);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .legal-btn:hover {
+    background: rgba(59, 130, 246, 0.15);
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(15, 23, 42, 0.68);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .modal-card {
+    width: min(560px, 100%);
+    max-height: 85vh;
+    overflow-y: auto;
     background: #0f172a;
-    border-top: 1px solid #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  }
+
+  .modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid #1e293b;
+  }
+
+  .modal-header h2 {
+    margin: 0;
+    font-size: 15px;
+    color: #f8fafc;
+  }
+
+  .modal-close {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 16px;
+    cursor: pointer;
+    padding: 2px 6px;
+  }
+
+  .modal-close:hover {
+    color: #ffffff;
+  }
+
+  .modal-body {
+    padding: 14px 16px 16px;
+    font-size: 13px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .modal-body h3 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #93c5fd;
+  }
+
+  .modal-body p,
+  .modal-body ul {
+    margin: 0;
+    color: #cbd5e1;
+  }
+
+  .modal-body ul {
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .modal-body a {
+    color: #93c5fd;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .modal-body code {
+    font-size: 12px;
+    background: #1e293b;
+    padding: 1px 4px;
+    border-radius: 3px;
   }
 
   .play-btn {
@@ -670,9 +1143,93 @@
     background: #1d4ed8;
   }
 
-  .scrubber {
+  .scrubber-wrap {
+    position: relative;
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-bottom: 12px;
+  }
+
+  .tick-track {
+    position: absolute;
+    inset: 0 7px 0 7px;
+    pointer-events: none;
+  }
+
+  .tick {
+    position: absolute;
+    top: 2px;
+    transform: translateX(-50%);
+    width: 1px;
+    height: 16px;
+    background: rgba(148, 163, 184, 0.35);
+    border: none;
+    padding: 0;
+  }
+
+  .tick.midnight {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  .tick.midnight:hover,
+  .tick.snapped {
+    background: #60a5fa;
+    width: 2px;
+  }
+
+  .tick.now-tick {
+    background: #22c55e;
+    width: 2px;
+    height: 18px;
+  }
+
+  .tick-lbl {
+    position: absolute;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+  }
+
+  .tick.snapped .tick-lbl {
+    color: #93c5fd;
+    font-weight: 700;
+  }
+
+  .scrubber {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    margin: 0;
     accent-color: #3b82f6;
+  }
+
+  .scrubber.is-snapped {
+    accent-color: #60a5fa;
+    filter: drop-shadow(0 0 4px rgba(96, 165, 250, 0.7));
+  }
+
+  .snap-hint {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    transform: translateX(-50%);
+    z-index: 20;
+    background: #1d4ed8;
+    color: #ffffff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   }
 
   .stream-badge {
