@@ -1,0 +1,15 @@
+{
+  "name": "@cosmkiwi/nz-weather-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@cosmkiwi/nz-weather": "workspace:*"
+  },
+  "scripts": {
+    "test": "bun test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

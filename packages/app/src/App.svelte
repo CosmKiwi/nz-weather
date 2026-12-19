@@ -218,10 +218,11 @@
     window.addEventListener("keydown", handleKeyDown);
 
     try {
-      const res = await fetch("/data/manifest.json");
+      const dataBase = (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "/data";
+      const res = await fetch(`${dataBase}/manifest.json`);
       if (!res.ok) {
         throw new Error(
-          `Could not load /data/manifest.json (HTTP ${res.status}). Run "bun run pack:run" first.`,
+          `Could not load ${dataBase}/manifest.json (HTTP ${res.status}). Run "bun run pack:run" first.`,
         );
       }
       const m = (await res.json()) as WeatherManifest;
@@ -250,7 +251,7 @@
               const runWorker = async () => {
                 while (idx < list.length) {
                   const f = list[idx++]!;
-                  const r = await fetch(`/data/${f.path}`);
+                  const r = await fetch(`${dataBase}/${f.path}`);
                   if (!r.ok) continue;
                   const buf = await r.arrayBuffer();
                   worker?.postMessage(

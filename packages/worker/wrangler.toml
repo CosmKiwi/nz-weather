@@ -1,0 +1,8 @@
+name = "nz-weather-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[r2_buckets]]
+binding = "WEATHER_BUCKET"
+bucket_name = "nz-weather-data"
+preview_bucket_name = "nz-weather-data-preview"
