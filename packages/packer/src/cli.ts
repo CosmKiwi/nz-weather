@@ -10,7 +10,7 @@ function parseArgs(argv: string[]) {
   let writeBr = false;
   let writeBundle = false;
   let publishR2 = false;
-  let r2Encoding: "br" | "gzip" | "identity" = "br";
+  let r2Encoding: "gzip" | "br" | "identity" = "gzip";
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];

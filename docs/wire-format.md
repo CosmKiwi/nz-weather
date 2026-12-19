@@ -8,7 +8,7 @@
 ## 1. Design Goals
 
 1. **Zero-copy-friendly & explicit endianness:** Fixed 32-byte little-endian header decoded via `DataView` (explicit `littleEndian = true`), keeping all typed-array planes 8-byte aligned.
-2. **Transport vs. integrity separation:** R2 serves frames pre-compressed with `Content-Encoding: br` and `Content-Type: application/octet-stream`. Because browsers transparently decompress `fetch()` into raw bytes, `bytes` and `sha256` in `manifest.json` **always** describe the uncompressed `CWX1` payload, while `wireBytes` and `contentEncoding` describe HTTP transport.
+2. **Transport vs. integrity separation:** R2 serves frames pre-compressed with `Content-Encoding: gzip` (default, natively supported by both browsers and Cloudflare Workers' `DecompressionStream("gzip")` for `/api/point` and `/mcp`) or `br` (for static-only R2 buckets) and `Content-Type: application/octet-stream`. Because browsers transparently decompress `fetch()` into raw bytes, `bytes` and `sha256` in `manifest.json` **always** describe the uncompressed `CWX1` payload, while `wireBytes` and `contentEncoding` describe HTTP transport.
 3. **Self-verifying frames:** Every `f{FFF}.bin` carries its own `width`, `height`, `forecastHour`, `varCount`, and `validEpochSec`.
 4. **Honest provenance & freshness:** `manifest.json` separates model cycle time (`issuedAt`), publication time (`updatedAt`), and operational freshness deadline (`expiresAt = issuedAt + 12h`), and records explicit processing provenance and model resolution disclaimers.
 

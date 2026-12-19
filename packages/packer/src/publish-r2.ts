@@ -1,15 +1,26 @@
 import { S3Client } from "bun";
 import { join } from "node:path";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
-import type { WeatherManifest } from "@cosmkiwi/nz-weather";
+import type { BundleEntry, WeatherManifest } from "@cosmkiwi/nz-weather";
+
+export type TransportEncoding = "gzip" | "br" | "identity";
 
 export interface R2PublishConfig {
   readonly accountId: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
   readonly bucket: string;
-  readonly encoding?: "br" | "gzip" | "identity";
+  /** Default "gzip" so both browsers and Cloudflare Workers DecompressionStream("gzip") decode natively. */
+  readonly encoding?: TransportEncoding;
   readonly concurrency?: number;
+}
+
+export interface ObjectWriter {
+  write(
+    key: string,
+    data: Uint8Array | string,
+    options: { type: string; contentEncoding?: string },
+  ): Promise<void>;
 }
 
 export function readR2ConfigFromEnv(): R2PublishConfig {
@@ -26,55 +37,69 @@ export function readR2ConfigFromEnv(): R2PublishConfig {
   return { accountId, accessKeyId, secretAccessKey, bucket };
 }
 
-function encodePayload(raw: Uint8Array, encoding: "br" | "gzip" | "identity"): Uint8Array {
+export function encodeTransportPayload(raw: Uint8Array, encoding: TransportEncoding): Uint8Array {
+  if (encoding === "gzip") {
+    return gzipSync(raw, { level: 6 });
+  }
   if (encoding === "br") {
     return brotliCompressSync(raw, {
       params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
     });
-  }
-  if (encoding === "gzip") {
-    return gzipSync(raw, { level: 6 });
   }
   return raw;
 }
 
 /**
  * Atomically publishes a packed run directory to Cloudflare R2:
- * 1. Uploads all immutable `data/{runId}/f{FFF}.bin` (+ optional `run.bin`) blobs first.
+ * 1. Uploads all immutable `data/{runId}/f{FFF}.bin` (+ optional `run.bin`) blobs first,
+ *    recording the exact uploaded `wireBytes` and `contentEncoding`.
  * 2. Uploads `data/manifest.json` LAST so clients never observe a partial run.
  */
 export async function publishRunToR2(
   outDir: string,
   manifest: WeatherManifest,
   config: R2PublishConfig,
-): Promise<void> {
-  const encoding = config.encoding ?? "br";
+  writerOverride?: ObjectWriter,
+): Promise<WeatherManifest> {
+  const encoding: TransportEncoding = config.encoding ?? "gzip";
   const concurrency = config.concurrency ?? 8;
 
-  const client = new S3Client({
-    accessKeyId: config.accessKeyId,
-    secretAccessKey: config.secretAccessKey,
-    bucket: config.bucket,
-    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
-  });
+  const writer: ObjectWriter =
+    writerOverride ??
+    (() => {
+      const client = new S3Client({
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        bucket: config.bucket,
+        endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+      });
+      return {
+        async write(key, data, options) {
+          await client.write(key, data, options);
+        },
+      };
+    })();
 
   const keysToUpload = manifest.frames.map((f) => f.path);
   if (manifest.bundle) {
     keysToUpload.push(manifest.bundle.path);
   }
 
+  const uploadedWireBytes = new Map<string, number>();
+
   let idx = 0;
   const uploadWorker = async () => {
     while (idx < keysToUpload.length) {
       const relPath = keysToUpload[idx++]!;
       const raw = new Uint8Array(await Bun.file(join(outDir, relPath)).arrayBuffer());
-      const body = encodePayload(raw, encoding);
+      const body = encodeTransportPayload(raw, encoding);
       const r2Key = `data/${relPath}`;
 
-      await client.write(r2Key, body, {
+      await writer.write(r2Key, body, {
         type: "application/octet-stream",
         ...(encoding !== "identity" ? { contentEncoding: encoding } : {}),
       });
+      uploadedWireBytes.set(relPath, body.byteLength);
     }
   };
 
@@ -83,13 +108,27 @@ export async function publishRunToR2(
     Array.from({ length: Math.min(concurrency, keysToUpload.length) }, () => uploadWorker()),
   );
 
-  // Atomic cutover: publish manifest.json LAST
+  const updatedBundle: BundleEntry | null = manifest.bundle
+    ? {
+        ...manifest.bundle,
+        wireBytes: uploadedWireBytes.get(manifest.bundle.path) ?? manifest.bundle.bytes,
+        contentEncoding: encoding,
+      }
+    : null;
+
+  // Atomic cutover: publish manifest.json LAST with exact uploaded wireBytes & contentEncoding
   const updatedManifest: WeatherManifest = {
     ...manifest,
     updatedAt: new Date().toISOString(),
-    frames: manifest.frames.map((f) => ({ ...f, contentEncoding: encoding })),
+    frames: manifest.frames.map((f) => ({
+      ...f,
+      wireBytes: uploadedWireBytes.get(f.path) ?? f.bytes,
+      contentEncoding: encoding,
+    })),
+    bundle: updatedBundle,
   };
-  await client.write("data/manifest.json", JSON.stringify(updatedManifest, null, 2), {
+
+  await writer.write("data/manifest.json", JSON.stringify(updatedManifest, null, 2), {
     type: "application/json; charset=utf-8",
   });
 
@@ -97,4 +136,5 @@ export async function publishRunToR2(
   console.log(
     `[r2] Published ${keysToUpload.length} blobs + data/manifest.json to r2://${config.bucket} (${encoding}) in ${elapsedSec}s`,
   );
+  return updatedManifest;
 }

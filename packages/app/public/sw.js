@@ -1,6 +1,9 @@
 const SHELL_CACHE = "nz-weather-shell-v1";
 const FRAME_CACHE = "nz-weather-frames-v1";
 
+// Matches only our own weather binary frames: /data/20261219T06Z/f006.bin or run.bin
+const WEATHER_FRAME_RE = /^\/data\/[0-9]{8}T[0-9]{2}Z\/(?:f[0-9]{3}|run)\.bin$/;
+
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
 });
@@ -20,58 +23,102 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function pruneOldRuns(activeRunId) {
+  if (typeof activeRunId !== "string" || !/^[0-9]{8}T[0-9]{2}Z$/.test(activeRunId)) return;
+  const keepPrefix = `/data/${activeRunId}/`;
+  const cache = await caches.open(FRAME_CACHE);
+  const requests = await cache.keys();
+  await Promise.all(
+    requests
+      .filter((r) => !new URL(r.url).pathname.startsWith(keepPrefix))
+      .map((r) => cache.delete(r)),
+  );
+}
+
+function offlineResponse(isJson) {
+  return new Response(
+    isJson ? JSON.stringify({ error: "Offline and resource not cached" }) : "Offline",
+    {
+      status: 503,
+      headers: {
+        "Content-Type": isJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",
+      },
+    },
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
+
+  // Never intercept HTTP Range requests (e.g., partial binary reads)
+  if (req.headers.has("Range")) return;
+
   const url = new URL(req.url);
 
-  // 1. Network-first for manifest.json (always prefer freshest GFS run, fallback offline)
-  if (url.pathname.endsWith("/manifest.json")) {
+  // Strictly scope to same-origin requests so cross-origin @cosmkiwi/anz-address
+  // requests (e.g. https://cosm.kiwi/nz-address/data/*.bin) are never touched.
+  if (url.origin !== self.location.origin) return;
+
+  // 1. Network-first for weather manifest.json + prune stale GFS run caches
+  if (url.pathname === "/data/manifest.json") {
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const clone = res.clone();
-            caches.open(SHELL_CACHE).then((c) => c.put(req, clone));
+        .then(async (res) => {
+          if (res.status === 200) {
+            const forCache = res.clone();
+            const forPrune = res.clone();
+            const cache = await caches.open(SHELL_CACHE);
+            await cache.put(req, forCache);
+            try {
+              const manifest = await forPrune.json();
+              if (manifest && typeof manifest.runId === "string") {
+                await pruneOldRuns(manifest.runId);
+              }
+            } catch {
+              // Ignore malformed JSON during prune
+            }
           }
           return res;
         })
-        .catch(() => caches.match(req)),
+        .catch(async () => (await caches.match(req)) ?? offlineResponse(true)),
     );
     return;
   }
 
-  // 2. Cache-first for immutable CWX1 binary frames (.bin)
-  if (url.pathname.endsWith(".bin")) {
+  // 2. Cache-first for immutable CWX1 weather frames (only status === 200)
+  if (WEATHER_FRAME_RE.test(url.pathname)) {
     event.respondWith(
-      caches.open(FRAME_CACHE).then((cache) =>
-        cache.match(req).then(
-          (hit) =>
-            hit ||
-            fetch(req).then((res) => {
-              if (res.ok) cache.put(req, res.clone());
-              return res;
-            }),
-        ),
-      ),
+      caches.open(FRAME_CACHE).then(async (cache) => {
+        const hit = await cache.match(req);
+        if (hit) return hit;
+        try {
+          const res = await fetch(req);
+          if (res.status === 200) {
+            await cache.put(req, res.clone());
+          }
+          return res;
+        } catch {
+          return offlineResponse(false);
+        }
+      }),
     );
     return;
   }
 
   // 3. Stale-while-revalidate for same-origin app shell & WASM assets
-  if (url.origin === self.location.origin) {
-    event.respondWith(
-      caches.open(SHELL_CACHE).then((cache) =>
-        cache.match(req).then((hit) => {
-          const networkFetch = fetch(req)
-            .then((res) => {
-              if (res.ok) cache.put(req, res.clone());
-              return res;
-            })
-            .catch(() => hit);
-          return hit || networkFetch;
-        }),
-      ),
-    );
-  }
+  event.respondWith(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      const hit = await cache.match(req);
+      const networkPromise = fetch(req)
+        .then(async (res) => {
+          if (res.status === 200) {
+            await cache.put(req, res.clone());
+          }
+          return res;
+        })
+        .catch(() => hit ?? offlineResponse(false));
+      return hit ?? networkPromise;
+    }),
+  );
 });

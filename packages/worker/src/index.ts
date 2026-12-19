@@ -6,7 +6,7 @@ import {
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
 
-export interface R2ObjectLike {
+export interface R2ObjectMetaLike {
   readonly key: string;
   readonly size: number;
   readonly etag: string;
@@ -15,13 +15,20 @@ export interface R2ObjectLike {
     readonly contentEncoding?: string;
     readonly cacheControl?: string;
   };
+}
+
+export interface R2ObjectLike extends R2ObjectMetaLike {
   arrayBuffer(): Promise<ArrayBuffer>;
   text(): Promise<string>;
   readonly body: ReadableStream | null;
 }
 
 export interface R2BucketLike {
-  get(key: string, options?: { range?: { offset?: number; length?: number } }): Promise<R2ObjectLike | null>;
+  head(key: string): Promise<R2ObjectMetaLike | null>;
+  get(
+    key: string,
+    options?: { range?: { offset?: number; length?: number } },
+  ): Promise<R2ObjectLike | null>;
 }
 
 export interface Env {
@@ -34,7 +41,11 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type, Range",
 };
 
-function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -43,6 +54,45 @@ function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, 
       ...extraHeaders,
     },
   });
+}
+
+/**
+ * Validates that an R2 data key contains no path-traversal segments (`..`),
+ * backslashes, or ASCII control characters.
+ */
+export function isSafeDataKey(key: string): boolean {
+  if (!key.startsWith("data/") || key.length <= 5) return false;
+  if (key.includes("\\")) return false;
+  for (let i = 0; i < key.length; i++) {
+    const code = key.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  const segments = key.split("/");
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === "." || seg === "..") return false;
+  }
+  return true;
+}
+
+function buildDataHeaders(key: string, meta: R2ObjectMetaLike): Headers {
+  const isManifest = key === "data/manifest.json";
+  const headers = new Headers(CORS_HEADERS);
+  headers.set(
+    "Content-Type",
+    meta.httpMetadata?.contentType ??
+      (isManifest ? "application/json; charset=utf-8" : "application/octet-stream"),
+  );
+  headers.set(
+    "Cache-Control",
+    meta.httpMetadata?.cacheControl ??
+      (isManifest ? "public, max-age=60" : "public, max-age=31536000, immutable"),
+  );
+  if (meta.httpMetadata?.contentEncoding) {
+    headers.set("Content-Encoding", meta.httpMetadata.contentEncoding);
+  }
+  headers.set("Content-Length", String(meta.size));
+  headers.set("ETag", meta.etag);
+  return headers;
 }
 
 /**
@@ -98,9 +148,19 @@ async function readManifest(bucket: R2BucketLike): Promise<WeatherManifest | nul
 
 async function readRawFrameBytes(obj: R2ObjectLike): Promise<ArrayBuffer> {
   const enc = obj.httpMetadata?.contentEncoding;
-  if (enc === "gzip" && obj.body && typeof DecompressionStream !== "undefined") {
-    const stream = obj.body.pipeThrough(new DecompressionStream("gzip"));
+  if (enc === "gzip") {
+    const sourceStream =
+      obj.body ?? new Response(await obj.arrayBuffer()).body;
+    if (!sourceStream || typeof DecompressionStream === "undefined") {
+      throw new Error("DecompressionStream('gzip') is unavailable in this runtime");
+    }
+    const stream = sourceStream.pipeThrough(new DecompressionStream("gzip"));
     return new Response(stream).arrayBuffer();
+  }
+  if (enc === "br") {
+    throw new Error(
+      "R2 object is Brotli-encoded (contentEncoding='br'), which Workers cannot decompress in /api/point. Publish with --r2-encoding gzip or identity.",
+    );
   }
   return obj.arrayBuffer();
 }
@@ -116,7 +176,6 @@ async function queryPointForecast(
     return { error: "No published weather manifest found in R2", status: 503 as const };
   }
 
-  // Snap to nearest available forecast hour
   let nearest = manifest.frames[0];
   let bestDiff = Number.POSITIVE_INFINITY;
   for (const f of manifest.frames) {
@@ -136,7 +195,6 @@ async function queryPointForecast(
   }
   const frame = decodeCWX1(await readRawFrameBytes(frameObj), manifest.variables);
 
-  // Optional previous 3-hr frame for rolling 6-hr precip
   let rain6HrPlane = frame.apcp;
   const prevEntry = manifest.frames.find((f) => f.hour === nearest!.hour - 3);
   if (prevEntry) {
@@ -218,7 +276,10 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
   try {
     body = (await request.json()) as typeof body;
   } catch {
-    return jsonResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+    return jsonResponse(
+      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+      400,
+    );
   }
 
   const id = body.id ?? null;
@@ -262,8 +323,15 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
     }
 
     if (name === "nz_weather_point_forecast") {
-      const lat = Number(args.lat);
-      const lon = Number(args.lon);
+      if (typeof args.lat !== "number" || typeof args.lon !== "number") {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: "lat and lon must be numbers" }] },
+        });
+      }
+      const lat = args.lat;
+      const lon = args.lon;
       const hour = args.hour !== undefined ? Number(args.hour) : 0;
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(hour)) {
         return jsonResponse({
@@ -314,39 +382,55 @@ export default {
 
     // 1. Static R2 mirror for /data/manifest.json and /data/{runId}/*.bin
     if (path.startsWith("/data/")) {
-      const key = path.slice(1); // strip leading "/" -> "data/..."
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return jsonResponse({ error: "Method not allowed" }, 405);
+      }
+
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(path);
+      } catch {
+        return jsonResponse({ error: "Invalid path encoding" }, 400);
+      }
+
+      const key = decodedPath.slice(1); // strip leading "/" -> "data/..."
+      if (!isSafeDataKey(key)) {
+        return jsonResponse({ error: "Invalid data key" }, 400);
+      }
+
+      if (request.method === "HEAD") {
+        const meta = await env.WEATHER_BUCKET.head(key);
+        if (!meta) return new Response(null, { status: 404, headers: CORS_HEADERS });
+        return new Response(null, { status: 200, headers: buildDataHeaders(key, meta) });
+      }
+
       const obj = await env.WEATHER_BUCKET.get(key);
       if (!obj) {
         return jsonResponse({ error: "Not found" }, 404);
       }
 
-      const isManifest = key === "data/manifest.json";
-      const headers = new Headers(CORS_HEADERS);
-      headers.set(
-        "Content-Type",
-        obj.httpMetadata?.contentType ??
-          (isManifest ? "application/json; charset=utf-8" : "application/octet-stream"),
-      );
-      headers.set(
-        "Cache-Control",
-        obj.httpMetadata?.cacheControl ??
-          (isManifest ? "public, max-age=60" : "public, max-age=31536000, immutable"),
-      );
-      if (obj.httpMetadata?.contentEncoding) {
-        headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
-      }
-      headers.set("ETag", obj.etag);
-
-      return new Response(obj.body ?? (await obj.arrayBuffer()), { status: 200, headers });
+      return new Response(obj.body ?? (await obj.arrayBuffer()), {
+        status: 200,
+        headers: buildDataHeaders(key, obj),
+      });
     }
 
     // 2. Edge point forecast REST API: GET /api/point?lat=-41.29&lon=174.78&hour=6
     if (path === "/api/point" && request.method === "GET") {
-      const lat = Number(url.searchParams.get("lat"));
-      const lon = Number(url.searchParams.get("lon"));
-      const hour = url.searchParams.has("hour") ? Number(url.searchParams.get("hour")) : 0;
+      const latRaw = url.searchParams.get("lat")?.trim() ?? "";
+      const lonRaw = url.searchParams.get("lon")?.trim() ?? "";
+      if (latRaw.length === 0 || lonRaw.length === 0) {
+        return jsonResponse({ error: "Missing required query params: lat and lon" }, 400);
+      }
+      const lat = Number(latRaw);
+      const lon = Number(lonRaw);
+      const hourRaw = url.searchParams.get("hour");
+      const hour = hourRaw !== null ? (hourRaw.trim().length > 0 ? Number(hourRaw) : Number.NaN) : 0;
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(hour)) {
-        return jsonResponse({ error: "Query params lat, lon (and optional hour) must be numeric" }, 400);
+        return jsonResponse(
+          { error: "Query params lat, lon (and optional hour) must be finite numbers" },
+          400,
+        );
       }
       const res = await queryPointForecast(env.WEATHER_BUCKET, lat, lon, hour);
       if ("error" in res) {
