@@ -66,3 +66,23 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
   - **Files:** `packages/app/src/map/projection.ts`, `packages/app/test/projection.test.ts`
   - **Root Cause:** `AddressComplete` returns negative longitudes (`-176.55°`) for Chatham Islands; need automated verification that `projection.project(-176.55, -43.95)` matches `projection.project(183.45, -43.95)` on the `150..190` canvas.
   - **Resolution:** Added `packages/app/test/projection.test.ts` verifying exact pixel parity (`-176.55°` === `183.45°`) and `project -> unproject` round-trip accuracy on `NZ_REGION` (2/2 pass).
+
+---
+
+## Step 2 — Upstream Dependency Integration Review
+
+- [x] **DEP-1: Move `@cosmkiwi/edge-spatial-wasm` out of `packages/core` runtime `dependencies`**
+  - **Files:** `packages/core/package.json`
+  - **Resolution:** Moved `@cosmkiwi/edge-spatial-wasm` (`^0.2.8`) to `devDependencies`, restoring `@cosmkiwi/nz-weather` as a true zero-dependency runtime package so `packages/worker` and `packages/packer` never pull in WASM.
+
+- [x] **DEP-2: Pin `@cosmkiwi/anz-address-svelte` and drop redundant `@cosmkiwi/anz-address` in `packages/app`**
+  - **Files:** `packages/app/package.json`, `packages/app/src/App.svelte`
+  - **Resolution:** Pinned `@cosmkiwi/anz-address-svelte` to `"^0.4.3"`, imported `type { ResolvedAddress }` directly from `@cosmkiwi/anz-address-svelte`, and removed the redundant `@cosmkiwi/anz-address: "latest"` dependency.
+
+- [x] **DEP-3: Add `[profile.release]` optimizations to `grib2-crop/Cargo.toml`**
+  - **Files:** `packages/packer/crates/grib2-crop/Cargo.toml`
+  - **Resolution:** Added `lto = "thin"`, `codegen-units = 1`, and `strip = "symbols"` for faster decoding and a smaller release binary.
+
+- [ ] **PRE-PUB-1 (Before npm publish): Align `packages/core/package.json` to `dist/*.js` + `dist/*.d.ts`**
+  - **Files:** `packages/core/package.json`
+  - **Note:** Currently points `main`/`types`/`exports` to `./src/index.ts` while unpublished. Before publishing `@cosmkiwi/nz-weather` to npm, add a build script emitting `dist/*.js` + `dist/*.d.ts`, put `"types"` first in `exports`, and set `"files": ["dist", "llms.txt", "README.md", "LICENSE"]` to match `bun-polars` and `anz-address`.

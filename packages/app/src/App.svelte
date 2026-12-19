@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { AddressComplete } from "@cosmkiwi/anz-address-svelte";
-  import type { ResolvedAddress } from "@cosmkiwi/anz-address";
+  import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
   import { windFromUV, type WeatherManifest } from "@cosmkiwi/nz-weather";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
   import type { MapProjection } from "./map/projection.ts";

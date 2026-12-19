@@ -10,7 +10,7 @@
   "scripts": {
     "test": "bun test"
   },
-  "dependencies": {
+  "devDependencies": {
     "@cosmkiwi/edge-spatial-wasm": "^0.2.8"
   }
 }

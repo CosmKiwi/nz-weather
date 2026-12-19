@@ -13,8 +13,7 @@
       "name": "@cosmkiwi/nz-weather-app",
       "version": "0.1.0",
       "dependencies": {
-        "@cosmkiwi/anz-address": "latest",
-        "@cosmkiwi/anz-address-svelte": "latest",
+        "@cosmkiwi/anz-address-svelte": "^0.4.3",
         "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
         "@cosmkiwi/nz-weather": "workspace:*",
       },
@@ -28,7 +27,7 @@
     "packages/core": {
       "name": "@cosmkiwi/nz-weather",
       "version": "0.1.0",
-      "dependencies": {
+      "devDependencies": {
         "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
       },
     },

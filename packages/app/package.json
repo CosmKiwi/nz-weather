@@ -9,8 +9,7 @@
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
-    "@cosmkiwi/anz-address": "latest",
-    "@cosmkiwi/anz-address-svelte": "latest",
+    "@cosmkiwi/anz-address-svelte": "^0.4.3",
     "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
     "@cosmkiwi/nz-weather": "workspace:*"
   },
