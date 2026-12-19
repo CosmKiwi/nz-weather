@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import {
@@ -219,80 +219,89 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
 
   const packedFrames = new Map<number, { entry: FrameEntry; bytes: Uint8Array }>();
 
-  await runWithConcurrency(units, concurrency, async (unit) => {
-    const tUnit0 = performance.now();
-    // Fetch both hours in the 6-hour unit in parallel
-    const raws = await Promise.all(unit.map((h) => fetchRawHour(dateYmd, cycleHh, h, tmpDir)));
+  try {
+    await runWithConcurrency(units, concurrency, async (unit) => {
+      const tUnit0 = performance.now();
+      // Fetch both hours in the 6-hour unit in parallel
+      const raws = await Promise.all(unit.map((h) => fetchRawHour(dateYmd, cycleHh, h, tmpDir)));
 
-    let prev3HrApcp: Float32Array | null = null;
-    for (const raw of raws) {
-      let apcp3Hr: Float32Array;
-      if (raw.hour === 0 || !raw.apcpRaw) {
-        apcp3Hr = new Float32Array(cellCount);
-        prev3HrApcp = apcp3Hr;
-      } else {
-        const intervalHours = raw.apcpIntervalHours;
-        if (intervalHours !== 3 && intervalHours !== 6) {
-          throw new Error(
-            `Unexpected GRIB2 Template 4.8 interval for ${raw.objectKey}: ${String(intervalHours)}h`,
-          );
+      let prev3HrApcp: Float32Array | null = null;
+      for (const raw of raws) {
+        let apcp3Hr: Float32Array;
+        if (raw.hour === 0 || !raw.apcpRaw) {
+          apcp3Hr = new Float32Array(cellCount);
+          prev3HrApcp = apcp3Hr;
+        } else {
+          const intervalHours = raw.apcpIntervalHours;
+          if (intervalHours !== 3 && intervalHours !== 6) {
+            throw new Error(
+              `Unexpected GRIB2 Template 4.8 interval for ${raw.objectKey}: ${String(intervalHours)}h`,
+            );
+          }
+          apcp3Hr = normalizeApcpTo3Hr(raw.apcpRaw, prev3HrApcp, intervalHours);
+          prev3HrApcp = intervalHours === 3 ? apcp3Hr : null;
         }
-        apcp3Hr = normalizeApcpTo3Hr(raw.apcpRaw, prev3HrApcp, intervalHours);
-        prev3HrApcp = intervalHours === 3 ? apcp3Hr : null;
+
+        const validEpochSec = issuedEpochSec + BigInt(raw.hour * 3600);
+        const validAt = new Date(Number(validEpochSec) * 1000).toISOString();
+
+        const cwx1Bytes = encodeCWX1({
+          width,
+          height,
+          forecastHour: raw.hour,
+          validEpochSec,
+          prmsl: raw.prmslHpa,
+          u10: raw.u10,
+          v10: raw.v10,
+          apcp: apcp3Hr,
+        });
+
+        const sha256 = createHash("sha256").update(cwx1Bytes).digest("hex");
+
+        const fff = String(raw.hour).padStart(3, "0");
+        const relPath = `${runId}/f${fff}.bin`;
+        await Bun.write(join(outDir, relPath), cwx1Bytes);
+
+        let wireBytes: number | undefined;
+        let contentEncoding: "br" | "identity" = "identity";
+        if (writeBrotliSidecar) {
+          const brBytes = brotliCompressSync(cwx1Bytes, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+          });
+          await Bun.write(join(outDir, `${relPath}.br`), brBytes);
+          wireBytes = brBytes.byteLength;
+          contentEncoding = "br";
+        }
+
+        const entry: FrameEntry = {
+          hour: raw.hour,
+          validAt,
+          path: relPath,
+          sourceObjectKey: raw.objectKey,
+          bytes: cwx1Bytes.byteLength,
+          sha256,
+          ...(wireBytes !== undefined ? { wireBytes } : {}),
+          contentEncoding,
+        };
+        packedFrames.set(raw.hour, { entry, bytes: cwx1Bytes });
       }
 
-      const validEpochSec = issuedEpochSec + BigInt(raw.hour * 3600);
-      const validAt = new Date(Number(validEpochSec) * 1000).toISOString();
-
-      const cwx1Bytes = encodeCWX1({
-        width,
-        height,
-        forecastHour: raw.hour,
-        validEpochSec,
-        prmsl: raw.prmslHpa,
-        u10: raw.u10,
-        v10: raw.v10,
-        apcp: apcp3Hr,
-      });
-
-      const sha256 = createHash("sha256").update(cwx1Bytes).digest("hex");
-      const brBytes = brotliCompressSync(cwx1Bytes, {
-        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
-      });
-
-      const fff = String(raw.hour).padStart(3, "0");
-      const relPath = `${runId}/f${fff}.bin`;
-      await Bun.write(join(outDir, relPath), cwx1Bytes);
-      if (writeBrotliSidecar) {
-        await Bun.write(join(outDir, `${relPath}.br`), brBytes);
-      }
-
-      const entry: FrameEntry = {
-        hour: raw.hour,
-        validAt,
-        path: relPath,
-        sourceObjectKey: raw.objectKey,
-        bytes: cwx1Bytes.byteLength,
-        sha256,
-        wireBytes: brBytes.byteLength,
-        contentEncoding: "br",
-      };
-      packedFrames.set(raw.hour, { entry, bytes: cwx1Bytes });
-    }
-
-    const elapsedMs = Math.round(performance.now() - tUnit0);
-    const label = unit.map((h) => `f${String(h).padStart(3, "0")}`).join("+");
-    console.log(`[pack] ${label.padEnd(9)} done in ${elapsedMs}ms`);
-  });
+      const elapsedMs = Math.round(performance.now() - tUnit0);
+      const label = unit.map((h) => `f${String(h).padStart(3, "0")}`).join("+");
+      console.log(`[pack] ${label.padEnd(9)} done in ${elapsedMs}ms`);
+    });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   const frames: FrameEntry[] = [];
   const orderedBytes: Uint8Array[] = [];
-  let totalWireBytes = 0;
+  let totalBytes = 0;
   for (const h of sortedHours) {
     const packed = packedFrames.get(h)!;
     frames.push(packed.entry);
     orderedBytes.push(packed.bytes);
-    totalWireBytes += packed.entry.wireBytes ?? packed.entry.bytes;
+    totalBytes += packed.entry.wireBytes ?? packed.entry.bytes;
   }
 
   let bundle: BundleEntry | null = null;
@@ -305,24 +314,29 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
       offset += b.byteLength;
     }
     const bundleSha = createHash("sha256").update(concat).digest("hex");
-    const bundleBr = brotliCompressSync(concat, {
-      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
-    });
     const bundlePath = `${runId}/run.bin`;
     await Bun.write(join(outDir, bundlePath), concat);
+
+    let bundleWireBytes: number | undefined;
+    let bundleEncoding: "br" | "identity" = "identity";
     if (writeBrotliSidecar) {
+      const bundleBr = brotliCompressSync(concat, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+      });
       await Bun.write(join(outDir, `${bundlePath}.br`), bundleBr);
+      bundleWireBytes = bundleBr.byteLength;
+      bundleEncoding = "br";
     }
     bundle = {
       path: bundlePath,
       bytes: concat.byteLength,
       sha256: bundleSha,
-      wireBytes: bundleBr.byteLength,
-      contentEncoding: "br",
+      ...(bundleWireBytes !== undefined ? { wireBytes: bundleWireBytes } : {}),
+      contentEncoding: bundleEncoding,
       hours: sortedHours,
     };
     console.log(
-      `[bundle] ${bundlePath} | raw=${(concat.byteLength / 1024 / 1024).toFixed(2)} MB | br=${(bundleBr.byteLength / 1024 / 1024).toFixed(2)} MB (${((bundleBr.byteLength / concat.byteLength) * 100).toFixed(1)}%)`,
+      `[bundle] ${bundlePath} | raw=${(concat.byteLength / 1024 / 1024).toFixed(2)} MB${bundleWireBytes !== undefined ? ` | br=${(bundleWireBytes / 1024 / 1024).toFixed(2)} MB` : ""}`,
     );
   }
 
@@ -363,7 +377,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   await Bun.write(manifestPath, JSON.stringify(manifest, null, 2));
   const totalSec = ((performance.now() - tRun0) / 1000).toFixed(1);
   console.log(
-    `\nWrote manifest -> ${manifestPath} (${frames.length} frames, sum br=${(totalWireBytes / 1024 / 1024).toFixed(2)} MB, total ${totalSec}s)`,
+    `\nWrote manifest -> ${manifestPath} (${frames.length} frames, total ${(totalBytes / 1024 / 1024).toFixed(2)} MB, ${totalSec}s)`,
   );
   return manifest;
 }

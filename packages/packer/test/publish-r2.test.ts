@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
 import { encodeCWX1, NZ_REGION, STANDARD_VARIABLES, type WeatherManifest } from "@cosmkiwi/nz-weather";
 import { publishRunToR2, type ObjectWriter } from "../src/publish-r2.ts";
 
@@ -108,8 +107,8 @@ describe("publishRunToR2", () => {
       const frameObj = writtenObjects.get(`data/${runId}/f006.bin`)!;
       expect(frameObj.contentEncoding).toBe("gzip");
       expect(frameObj.data).toBeInstanceOf(Uint8Array);
-      const unzipped = new Uint8Array(gunzipSync(frameObj.data as Uint8Array));
-      expect(unzipped).toEqual(frame);
+      const unzipped = Bun.gunzipSync(frameObj.data as Uint8Array<ArrayBuffer>);
+      expect(Array.from(unzipped)).toEqual(Array.from(frame));
 
       const bundleObj = writtenObjects.get(`data/${runId}/run.bin`)!;
       expect(bundleObj.contentEncoding).toBe("gzip");

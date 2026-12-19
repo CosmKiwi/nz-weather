@@ -3,6 +3,8 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "lib": ["ESNext", "ESNext.Disposable"],
     "strict": true,
     "noUncheckedIndexedAccess": true,

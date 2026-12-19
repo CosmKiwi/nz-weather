@@ -6,11 +6,15 @@
   ],
   "scripts": {
     "test": "bun test",
-    "typecheck": "bun x tsc --noEmit -p packages/core/tsconfig.json && bun x tsc --noEmit -p packages/packer/tsconfig.json",
+    "typecheck": "tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/packer/tsconfig.json && tsc --noEmit -p packages/worker/tsconfig.json && bun run build:app",
     "build:grib2-crop": "cargo build --release --manifest-path packages/packer/crates/grib2-crop/Cargo.toml",
     "probe:gfs": "bun run packages/packer/src/probe.ts",
     "pack:run": "bun run packages/packer/src/cli.ts",
     "dev:app": "bun run --cwd packages/app dev",
     "build:app": "bun run --cwd packages/app build"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
   }
 }

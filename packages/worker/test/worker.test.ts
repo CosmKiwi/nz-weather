@@ -45,8 +45,8 @@ function makeMockBucket(objects: Record<string, MockEntry>): R2BucketLike & {
           contentEncoding: hit.contentEncoding,
         },
         body: null,
-        async arrayBuffer() {
-          return hit.data.buffer.slice(hit.data.byteOffset, hit.data.byteOffset + hit.data.byteLength);
+        async arrayBuffer(): Promise<ArrayBuffer> {
+          return hit.data.slice().buffer as ArrayBuffer;
         },
         async text() {
           return new TextDecoder().decode(hit.data);

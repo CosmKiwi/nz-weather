@@ -39,15 +39,26 @@ function post(msg: WorkerResponse, transfers: Transferable[] = []) {
   self.postMessage(msg, transfers);
 }
 
-function rebuildRain6HrCache() {
-  sortedHours = [...frames.keys()].sort((a, b) => a - b);
-  rain6HrCache.clear();
-  for (let i = 0; i < sortedHours.length; i++) {
-    const h = sortedHours[i]!;
-    const curr = frames.get(h)!;
-    const prevHour = i > 0 ? sortedHours[i - 1]! : null;
-    const prev = prevHour !== null && h - prevHour === 3 ? frames.get(prevHour)! : null;
-    rain6HrCache.set(h, combinePrecip6Hr(prev ? prev.apcp : null, curr.apcp));
+function computeRain6HrAt(hour: number) {
+  const curr = frames.get(hour);
+  if (!curr) return;
+  const prev = frames.get(hour - 3) ?? null;
+  rain6HrCache.set(hour, combinePrecip6Hr(prev ? prev.apcp : null, curr.apcp));
+}
+
+function insertFrameAndUpdateCache(hour: number, decoded: DecodedWeatherFrame) {
+  const existed = frames.has(hour);
+  frames.set(hour, decoded);
+  if (!existed) {
+    // Keep sortedHours ordered with O(N) insertion (N <= 81)
+    let pos = sortedHours.length;
+    while (pos > 0 && sortedHours[pos - 1]! > hour) pos--;
+    sortedHours.splice(pos, 0, hour);
+  }
+  // O(1) incremental update: only `hour` and `hour + 3` depend on this frame
+  computeRain6HrAt(hour);
+  if (frames.has(hour + 3)) {
+    computeRain6HrAt(hour + 3);
   }
 }
 
@@ -152,8 +163,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === "loadFrame") {
       if (!manifest) throw new Error("Worker not initialized with manifest");
       const decoded = decodeCWX1(msg.buffer, manifest.variables);
-      frames.set(msg.hour, decoded);
-      rebuildRain6HrCache();
+      insertFrameAndUpdateCache(msg.hour, decoded);
       post({ type: "frameLoaded", hour: msg.hour });
       return;
     }

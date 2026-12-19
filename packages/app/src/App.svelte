@@ -167,10 +167,10 @@
     const dtSec = (ts - lastPlayTs) / 1000;
     lastPlayTs = ts;
     // Scrub at ~3 forecast hours per second for smooth 60 FPS demonstration
+    // ($effect reacts to hourFloat and drives requestCompute() once per tick)
     let next = hourFloat + dtSec * 3.0;
     if (next > maxHour) next = minHour;
     hourFloat = next;
-    requestCompute();
     rafId = requestAnimationFrame(tickPlay);
   }
 

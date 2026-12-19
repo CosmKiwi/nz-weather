@@ -37,32 +37,32 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
 
 ## P1 — Performance, Memory & Hygiene Issues
 
-- [ ] **P1-1: `O(N²)` `rebuildRain6HrCache()` in browser Web Worker**
+- [x] **P1-1: `O(N²)` `rebuildRain6HrCache()` in browser Web Worker**
   - **Files:** `packages/app/src/worker/spatial.worker.ts`
   - **Root Cause:** `rebuildRain6HrCache()` recomputes all loaded hours on every `loadFrame` (~3,300 `Float32Array(15617)` allocations / ~200 MB churn across 81 frames).
-  - **Fix:** Incrementally update only `msg.hour` and `msg.hour + 3` in `rain6HrCache` (`O(1)` per frame load).
+  - **Resolution:** Replaced with `insertFrameAndUpdateCache()` / `computeRain6HrAt()`, incrementally updating only `msg.hour` and `msg.hour + 3` (`O(1)` per frame load).
 
-- [ ] **P1-2: `App.svelte` double-triggers `requestCompute()` during playback**
+- [x] **P1-2: `App.svelte` double-triggers `requestCompute()` during playback**
   - **Files:** `packages/app/src/App.svelte`
   - **Root Cause:** `tickPlay()` mutates `hourFloat` (which triggers `$effect` → `requestCompute()`) AND calls `requestCompute()` directly, setting `pendingCompute = true` on every animation frame.
-  - **Fix:** Remove the redundant manual `requestCompute()` inside `tickPlay()` and let `$effect` drive computation once per tick.
+  - **Resolution:** Removed redundant `requestCompute()` from `tickPlay()` so `$effect` triggers computation once per frame.
 
-- [ ] **P1-3: `pack.ts` leaks `out/.tmp/{runId}` (~150 MB/run) and double-compresses**
+- [x] **P1-3: `pack.ts` leaks `out/.tmp/{runId}` (~150 MB/run) and double-compresses**
   - **Files:** `packages/packer/src/pack.ts`, `packages/packer/src/publish-r2.ts`
   - **Root Cause:** `tmpDir` is never removed in a `finally` block; `pack.ts` compresses every frame with Brotli even when `writeBrotliSidecar` is false, and `publish-r2.ts` re-reads and re-compresses every frame.
-  - **Fix:** Clean up `tmpDir` in a `try { ... } finally { rmSync(tmpDir, { recursive: true, force: true }); }` block, and only compress with the configured transport encoding once (skipping unnecessary Brotli compression when not writing sidecars or publishing). *(Note: batch/stdin mode in `grib2-crop` tracked as a follow-up optimization.)*
+  - **Resolution:** Wrapped `packGfsRun()` in `try { ... } finally { rmSync(tmpDir, { recursive: true, force: true }); }` and skipped Brotli compression unless `--write-br` is explicitly requested (so `publishRunToR2` compresses once for R2). *(Batch/stdin mode in `grib2-crop` remains a future optimization.)*
 
-- [ ] **P1-4: `grib2-crop` `find_section4_octets()` always reads submessage 0 + byte-copy optimization**
+- [x] **P1-4: `grib2-crop` `find_section4_octets()` always reads submessage 0 + byte-copy optimization**
   - **Files:** `packages/packer/crates/grib2-crop/src/main.rs`
   - **Root Cause:** `find_section4_octets()` scans from byte 0 on every loop iteration (misreporting Template 4.8 on multi-submessage inspect files), and writing cropped floats uses `.flat_map(|v| v.to_le_bytes()).collect()` instead of pre-allocated bulk write.
-  - **Fix:** Collect all Section 4 slices per GRIB2 message/submessage index, and write cropped `f32` bytes using a pre-allocated `Vec::with_capacity(cropped.len() * 4)`.
+  - **Resolution:** Replaced with `collect_all_section4_octets()` indexing Section 4 per submessage, switched cropped `f32` serialization to `Vec::with_capacity(cropped.len() * 4)`, and rebuilt release binary cleanly.
 
-- [ ] **P1-5: Root `typecheck` skips `packages/worker` & `packages/app`, and no `ci.yml`**
-  - **Files:** `package.json`, `.github/workflows/ci.yml`
+- [x] **P1-5: Root `typecheck` skips `packages/worker` & `packages/app`, and no `ci.yml`**
+  - **Files:** `package.json`, `tsconfig.base.json`, `.github/workflows/ci.yml`
   - **Root Cause:** Root `typecheck` only checks `core` and `packer`, and there is no PR/push CI workflow running tests + typecheck + build.
-  - **Fix:** Expand root `typecheck` to cover `core`, `packer`, `worker`, and `app` (`tsc` / `svelte-check` / `vite build`), and add `.github/workflows/ci.yml`.
+  - **Resolution:** Installed root `typescript` + `@types/bun`, enabled `allowImportingTsExtensions` + `noEmit` in `tsconfig.base.json`, expanded `bun run typecheck` to cover `core`, `packer`, `worker`, and `app` build (0 errors), and added `.github/workflows/ci.yml`.
 
-- [ ] **P1-6: Verify Chatham Islands antimeridian pin projection (`-176.55°`)**
+- [x] **P1-6: Verify Chatham Islands antimeridian pin projection (`-176.55°`)**
   - **Files:** `packages/app/src/map/projection.ts`, `packages/app/test/projection.test.ts`
   - **Root Cause:** `AddressComplete` returns negative longitudes (`-176.55°`) for Chatham Islands; need automated verification that `projection.project(-176.55, -43.95)` matches `projection.project(183.45, -43.95)` on the `150..190` canvas.
-  - **Fix:** Add unit test confirming exact pixel parity for `-176.55°` vs `183.45°` (and round-trip `unproject` behavior) on `NZ_REGION`.
+  - **Resolution:** Added `packages/app/test/projection.test.ts` verifying exact pixel parity (`-176.55°` === `183.45°`) and `project -> unproject` round-trip accuracy on `NZ_REGION` (2/2 pass).

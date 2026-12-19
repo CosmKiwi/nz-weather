@@ -100,27 +100,50 @@ fn crop_nz_0p25(values: &[f32], ni: usize, nj: usize) -> Option<Vec<f32>> {
     Some(out)
 }
 
-/// Walk GRIB2 sections in raw bytes to extract Section 4 octets (including the 5-byte section header).
-fn find_section4_octets(raw: &[u8]) -> Option<&[u8]> {
-    if raw.len() < 16 || &raw[0..4] != b"GRIB" {
-        return None;
+/// Walk all GRIB2 messages & submessages in raw bytes, collecting every Section 4 slice
+/// in submessage order so multi-submessage `inspect` files read the right Section 4 per index.
+fn collect_all_section4_octets(raw: &[u8]) -> Vec<&[u8]> {
+    let mut result = Vec::new();
+    let mut off = 0usize;
+    while off + 16 <= raw.len() {
+        if &raw[off..off + 4] != b"GRIB" {
+            off += 1;
+            continue;
+        }
+        let msg_len = u64::from_be_bytes([
+            raw[off + 8],
+            raw[off + 9],
+            raw[off + 10],
+            raw[off + 11],
+            raw[off + 12],
+            raw[off + 13],
+            raw[off + 14],
+            raw[off + 15],
+        ]) as usize;
+        let msg_end = off.saturating_add(msg_len).min(raw.len());
+        let mut sec_off = off + 16;
+        while sec_off + 5 <= msg_end {
+            if &raw[sec_off..sec_off + 4] == b"7777" {
+                break;
+            }
+            let sec_len = u32::from_be_bytes([
+                raw[sec_off],
+                raw[sec_off + 1],
+                raw[sec_off + 2],
+                raw[sec_off + 3],
+            ]) as usize;
+            let sec_num = raw[sec_off + 4];
+            if sec_len < 5 || sec_off + sec_len > msg_end {
+                break;
+            }
+            if sec_num == 4 {
+                result.push(&raw[sec_off..sec_off + sec_len]);
+            }
+            sec_off += sec_len;
+        }
+        off = if msg_end > off { msg_end } else { off + 16 };
     }
-    let mut off = 16usize;
-    while off + 5 <= raw.len() {
-        if &raw[off..off + 4] == b"7777" {
-            break;
-        }
-        let sec_len = u32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as usize;
-        let sec_num = raw[off + 4];
-        if sec_len < 5 || off + sec_len > raw.len() {
-            break;
-        }
-        if sec_num == 4 {
-            return Some(&raw[off..off + sec_len]);
-        }
-        off += sec_len;
-    }
-    None
+    result
 }
 
 fn parse_template_4_8(sec4_octets: &[u8]) -> (
@@ -178,6 +201,7 @@ fn parse_template_4_8(sec4_octets: &[u8]) -> (
 
 fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let raw_bytes = fs::read(path)?;
+    let section4_list = collect_all_section4_octets(&raw_bytes);
     let f = File::open(path)?;
     let reader = BufReader::new(f);
     let grib2 = grib::from_reader(reader)?;
@@ -215,7 +239,7 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
             stat_time_range_unit,
             stat_time_range_length,
         ) = if prod_template == 8 {
-            if let Some(sec4_octets) = find_section4_octets(&raw_bytes) {
+            if let Some(sec4_octets) = section4_list.get(idx).copied() {
                 parse_template_4_8(sec4_octets)
             } else {
                 (None, None, None, None, None, None, None, None, None, None)
@@ -237,7 +261,10 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
             if let Some(out_path) = crop_out {
                 if !wrote_crop {
                     let mut out_file = fs::File::create(out_path)?;
-                    let bytes: Vec<u8> = cropped.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    let mut bytes = Vec::with_capacity(cropped.len() * 4);
+                    for &v in cropped {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    }
                     out_file.write_all(&bytes)?;
                     wrote_crop = true;
                 }
