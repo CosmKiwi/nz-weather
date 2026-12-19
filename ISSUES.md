@@ -86,3 +86,35 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
 - [ ] **PRE-PUB-1 (Before npm publish): Align `packages/core/package.json` to `dist/*.js` + `dist/*.d.ts`**
   - **Files:** `packages/core/package.json`
   - **Note:** Currently points `main`/`types`/`exports` to `./src/index.ts` while unpublished. Before publishing `@cosmkiwi/nz-weather` to npm, add a build script emitting `dist/*.js` + `dist/*.d.ts`, put `"types"` first in `exports`, and set `"files": ["dist", "llms.txt", "README.md", "LICENSE"]` to match `bun-polars` and `anz-address`.
+
+---
+
+## Step 3 — Test Suite Coverage Expansion
+
+- [x] **TEST-1: Packer precipitation & pressure normalization + multi-APCP `.idx` selection**
+  - **Files:** `packages/packer/test/normalize.test.ts`, `packages/packer/test/idx.test.ts`
+  - **Resolution:** Added unit tests for `convertPrmslPaToHpa()`, `normalizeApcpTo3Hr()` (3h pass-through, 6h delta, negative clamp, NaN propagation, missing prior frame & unsupported interval errors), and `selectShortIntervalApcp()` across overlapping GFS intervals and `f000`.
+
+- [x] **TEST-2: Rust `grib2-crop` `#[cfg(test)]` suite + `cargo test` in CI**
+  - **Files:** `packages/packer/crates/grib2-crop/src/main.rs`, `.github/workflows/ci.yml`
+  - **Resolution:** Added unit tests for `crop_nz_0p25()` (row-flip, antimeridian wrap, wrong dimensions, Wellington & Chatham cell indices) and `collect_all_section4_octets()` + `parse_template_4_8()` on a synthetic 2-submessage GRIB2 buffer; upgraded `.github/workflows/ci.yml` from `cargo check` to `cargo test`.
+
+- [x] **TEST-3: Incremental `rain6HrCache` parity test**
+  - **Files:** `packages/app/src/worker/rain-cache.ts`, `packages/app/src/worker/spatial.worker.ts`, `packages/app/test/rain-cache.test.ts`
+  - **Resolution:** Extracted `FrameStore` and verified byte-identical parity against full rebuild across out-of-order loads (`f006` before `f003`), missing neighbors, and `f000`.
+
+- [x] **TEST-4: Service Worker (`sw.js`) guard & eviction test**
+  - **Files:** `packages/app/test/sw.test.ts`
+  - **Resolution:** Verified cross-origin `anz-address` `206` Range requests and same-origin Range requests are never intercepted, non-200 responses are never cached, old `runId` keys are pruned on manifest refresh, and offline misses return `503`.
+
+- [x] **TEST-5: Worker 6-hr rolling precip & error paths**
+  - **Files:** `packages/worker/test/worker.test.ts`
+  - **Resolution:** Added 2-frame (`f003` + `f006`) rolling 6-hr precip verification, out-of-bounds `(0,0) -> 400`, expired manifest (`stale: true`), missing manifest (`503`), unsupported `br` R2 error, and MCP `initialize` / `nz_weather_manifest` / `-32700` / `-32601`.
+
+- [x] **TEST-6: CWX1 codec clamping, `flags: 0`, and mismatch errors**
+  - **Files:** `packages/core/test/codec.test.ts`
+  - **Resolution:** Verified `int16`/`uint16` clamping, `±Infinity -> NaN`, `flags: 0` raw sentinel decoding, and plane-length / `varCount` mismatch errors.
+
+- [x] **TEST-7: Mocked GFS cycle discovery across UTC midnight**
+  - **Files:** `packages/packer/test/fetch.test.ts`
+  - **Resolution:** Verified `findLatestAvailableGfsCycle()` walks backwards across UTC midnight (`00Z -> 18Z` previous day) and throws cleanly after 8 missed cycles.

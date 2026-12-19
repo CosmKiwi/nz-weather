@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseGfsIdx, selectWeatherTargets } from "../src/idx.ts";
+import { parseGfsIdx, selectShortIntervalApcp, selectWeatherTargets } from "../src/idx.ts";
 
 const SAMPLE_IDX = [
   "1:0:d=2026121900:PRMSL:mean sea level:3 hour fcst:",
@@ -24,5 +24,27 @@ describe("parseGfsIdx", () => {
     expect(targets.v10?.byteStart).toBe(1512345);
     expect(targets.apcpAll).toHaveLength(1);
     expect(targets.apcpAll[0]?.forecastInfo).toBe("0-3 hour acc fcst");
+  });
+
+  test("selectShortIntervalApcp picks shortest <= 6h resetting bucket and returns undefined for f000", () => {
+    const idxF006 = parseGfsIdx(
+      [
+        "1:0:d=2026121900:APCP:surface:0-6 hour acc fcst:",
+        "2:500:d=2026121900:APCP:surface:3-6 hour acc fcst:",
+      ].join("\n"),
+    );
+    const picked6 = selectShortIntervalApcp(selectWeatherTargets(idxF006).apcpAll, 6);
+    expect(picked6?.forecastInfo).toBe("3-6 hour acc fcst");
+
+    const idxF012 = parseGfsIdx(
+      [
+        "1:0:d=2026121900:APCP:surface:0-12 hour acc fcst:",
+        "2:500:d=2026121900:APCP:surface:6-12 hour acc fcst:",
+      ].join("\n"),
+    );
+    const picked12 = selectShortIntervalApcp(selectWeatherTargets(idxF012).apcpAll, 12);
+    expect(picked12?.forecastInfo).toBe("6-12 hour acc fcst");
+
+    expect(selectShortIntervalApcp(selectWeatherTargets(idxF006).apcpAll, 0)).toBeUndefined();
   });
 });

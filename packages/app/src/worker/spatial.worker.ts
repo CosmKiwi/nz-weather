@@ -8,11 +8,10 @@ import init, {
   spatialCoreVersion,
 } from "@cosmkiwi/edge-spatial-wasm/web";
 import {
-  combinePrecip6Hr,
   decodeCWX1,
-  type DecodedWeatherFrame,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
+import { FrameStore } from "./rain-cache.ts";
 import type {
   IsolinePayload,
   PinSample,
@@ -31,38 +30,14 @@ const ISOBAR_LEVELS = new Float32Array(
 const RAIN_THRESHOLDS = new Float32Array([0.5, 2, 5, 10, 20, 50, 500]);
 
 let manifest: WeatherManifest | null = null;
-const frames = new Map<number, DecodedWeatherFrame>();
-const rain6HrCache = new Map<number, Float32Array>();
-let sortedHours: number[] = [];
+const store = new FrameStore();
 
 function post(msg: WorkerResponse, transfers: Transferable[] = []) {
   self.postMessage(msg, transfers);
 }
 
-function computeRain6HrAt(hour: number) {
-  const curr = frames.get(hour);
-  if (!curr) return;
-  const prev = frames.get(hour - 3) ?? null;
-  rain6HrCache.set(hour, combinePrecip6Hr(prev ? prev.apcp : null, curr.apcp));
-}
-
-function insertFrameAndUpdateCache(hour: number, decoded: DecodedWeatherFrame) {
-  const existed = frames.has(hour);
-  frames.set(hour, decoded);
-  if (!existed) {
-    // Keep sortedHours ordered with O(N) insertion (N <= 81)
-    let pos = sortedHours.length;
-    while (pos > 0 && sortedHours[pos - 1]! > hour) pos--;
-    sortedHours.splice(pos, 0, hour);
-  }
-  // O(1) incremental update: only `hour` and `hour + 3` depend on this frame
-  computeRain6HrAt(hour);
-  if (frames.has(hour + 3)) {
-    computeRain6HrAt(hour + 3);
-  }
-}
-
 function bracketHours(hourFloat: number): { hA: number; hB: number; t: number } | null {
+  const sortedHours = store.sortedHours;
   if (sortedHours.length === 0) return null;
   const first = sortedHours[0]!;
   const last = sortedHours[sortedHours.length - 1]!;
@@ -153,9 +128,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === "init") {
       await init();
       manifest = msg.manifest;
-      frames.clear();
-      rain6HrCache.clear();
-      sortedHours = [];
+      store.clear();
       post({ type: "ready", spatialCoreVersion: spatialCoreVersion() });
       return;
     }
@@ -163,7 +136,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === "loadFrame") {
       if (!manifest) throw new Error("Worker not initialized with manifest");
       const decoded = decodeCWX1(msg.buffer, manifest.variables);
-      insertFrameAndUpdateCache(msg.hour, decoded);
+      store.insertFrame(msg.hour, decoded);
       post({ type: "frameLoaded", hour: msg.hour });
       return;
     }
@@ -174,10 +147,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       if (!bracket) return;
 
       const { width, height, lonMin, latMin, dx, dy } = manifest.grid;
-      const frameA = frames.get(bracket.hA)!;
-      const frameB = frames.get(bracket.hB)!;
-      const rainA = rain6HrCache.get(bracket.hA)!;
-      const rainB = rain6HrCache.get(bracket.hB)!;
+      const frameA = store.frames.get(bracket.hA)!;
+      const frameB = store.frames.get(bracket.hB)!;
+      const rainA = store.rain6HrCache.get(bracket.hA)!;
+      const rainB = store.rain6HrCache.get(bracket.hB)!;
       const needLerp = bracket.t > 1e-4 && bracket.t < 1 - 1e-4;
 
       const tTotal0 = performance.now();

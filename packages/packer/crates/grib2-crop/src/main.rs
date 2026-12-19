@@ -338,3 +338,91 @@ fn main() {
         process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_synthetic_grib2_message(stat_range_hours: u32, end_hour: u8) -> Vec<u8> {
+        // Minimal valid GRIB2 section framing:
+        // Sec 0 (16 bytes): "GRIB", reserved(2), discipline(1), edition(1)=2, total_len(8)
+        // Sec 4 (53 bytes): len(4)=53, num(1)=4, payload with Template 4.8 time range
+        // Sec 8 (4 bytes): "7777"
+        let mut sec4 = vec![0u8; 53];
+        sec4[0..4].copy_from_slice(&(53u32).to_be_bytes());
+        sec4[4] = 4;
+        sec4[7..9].copy_from_slice(&(8u16).to_be_bytes()); // Template 4.8
+        sec4[34..36].copy_from_slice(&(2026u16).to_be_bytes()); // year
+        sec4[36] = 12; // month
+        sec4[37] = 19; // day
+        sec4[38] = end_hour;
+        sec4[41] = 1; // n time ranges
+        sec4[46] = 1; // Accumulation
+        sec4[48] = 1; // Hour
+        sec4[49..53].copy_from_slice(&stat_range_hours.to_be_bytes());
+
+        let total_len = (16 + sec4.len() + 4) as u64;
+        let mut msg = Vec::with_capacity(total_len as usize);
+        msg.extend_from_slice(b"GRIB");
+        msg.extend_from_slice(&[0, 0, 0, 2]);
+        msg.extend_from_slice(&total_len.to_be_bytes());
+        msg.extend_from_slice(&sec4);
+        msg.extend_from_slice(b"7777");
+        msg
+    }
+
+    #[test]
+    fn crop_nz_0p25_rejects_wrong_dimensions() {
+        assert!(crop_nz_0p25(&vec![0.0; 100], 10, 10).is_none());
+        assert!(crop_nz_0p25(&vec![0.0; 1440 * 720], 1440, 720).is_none());
+    }
+
+    #[test]
+    fn crop_nz_0p25_flips_rows_wraps_antimeridian_and_aligns_nz_nodes() {
+        let ni = 1440usize;
+        let nj = 721usize;
+        // Encode global (r_src, c_src) into each float: r_src * 10000 + c_src
+        let mut global = vec![0.0f32; ni * nj];
+        for r_src in 0..nj {
+            for c_src in 0..ni {
+                global[r_src * ni + c_src] = (r_src * 10000 + c_src) as f32;
+            }
+        }
+
+        let cropped = crop_nz_0p25(&global, ni, nj).expect("valid 0.25deg global grid");
+        assert_eq!(cropped.len(), 161 * 97);
+
+        // Row 0 = lat -52.0 -> r_src = (90 - (-52)) / 0.25 = 568; Col 0 = lon 150.0 -> c_src = 600
+        assert_eq!(cropped[0], (568 * 10000 + 600) as f32);
+
+        // Top row (r_dst = 96, lat -28.0) -> r_src = 568 - 96 = 472
+        assert_eq!(cropped[96 * 161], (472 * 10000 + 600) as f32);
+
+        // Antimeridian wrap: lon 180.0 (c_dst = 120) -> c_src = 720; lon 190.0 (c_dst = 160) -> c_src = 760
+        assert_eq!(cropped[120], (568 * 10000 + 720) as f32);
+        assert_eq!(cropped[160], (568 * 10000 + 760) as f32);
+
+        // Wellington (-41.25, 174.75) -> r_dst = 43 (r_src = 525), c_dst = 99 (c_src = 699)
+        assert_eq!(cropped[43 * 161 + 99], (525 * 10000 + 699) as f32);
+
+        // Chatham Islands (-44.00, 183.50 / -176.50) -> r_dst = 32 (r_src = 536), c_dst = 134 (c_src = 734)
+        assert_eq!(cropped[32 * 161 + 134], (536 * 10000 + 734) as f32);
+    }
+
+    #[test]
+    fn collect_all_section4_octets_reads_each_submessage_independently() {
+        let mut combined = make_synthetic_grib2_message(3, 9); // submsg 0: 3-hr interval ending 09Z
+        combined.extend_from_slice(&make_synthetic_grib2_message(6, 12)); // submsg 1: 6-hr interval ending 12Z
+
+        let sec4s = collect_all_section4_octets(&combined);
+        assert_eq!(sec4s.len(), 2);
+
+        let parsed0 = parse_template_4_8(sec4s[0]);
+        let parsed1 = parse_template_4_8(sec4s[1]);
+
+        assert_eq!(parsed0.3, Some(9)); // end_hour = 9
+        assert_eq!(parsed0.9, Some(3)); // stat_time_range_length = 3h
+        assert_eq!(parsed1.3, Some(12)); // end_hour = 12
+        assert_eq!(parsed1.9, Some(6)); // stat_time_range_length = 6h
+    }
+}

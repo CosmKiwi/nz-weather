@@ -56,15 +56,27 @@ function makeMockBucket(objects: Record<string, MockEntry>): R2BucketLike & {
   };
 }
 
-function createTestEnv(useGzip = true) {
+function createTestEnv(opts: {
+  useGzip?: boolean;
+  expiresAt?: string;
+  includeF003?: boolean;
+  contentEncodingOverride?: string;
+} = {}) {
+  const {
+    useGzip = true,
+    expiresAt = "2099-01-01T00:00:00Z",
+    includeF003 = false,
+    contentEncodingOverride,
+  } = opts;
   const { width, height } = NZ_REGION.grid;
   const n = width * height;
   const prmsl = new Float32Array(n).fill(1012.4);
   const u10 = new Float32Array(n).fill(5.0);
   const v10 = new Float32Array(n).fill(-8.0);
-  const apcp = new Float32Array(n).fill(2.5);
+  const apcp6 = new Float32Array(n).fill(2.5);
+  const apcp3 = new Float32Array(n).fill(1.7);
 
-  const rawFrame = encodeCWX1({
+  const rawFrame6 = encodeCWX1({
     width,
     height,
     forecastHour: 6,
@@ -72,9 +84,48 @@ function createTestEnv(useGzip = true) {
     prmsl,
     u10,
     v10,
-    apcp,
+    apcp: apcp6,
   });
-  const storedFrame = useGzip ? new Uint8Array(gzipSync(rawFrame)) : rawFrame;
+  const storedFrame6 = useGzip ? new Uint8Array(gzipSync(rawFrame6)) : rawFrame6;
+
+  const rawFrame3 = encodeCWX1({
+    width,
+    height,
+    forecastHour: 3,
+    validEpochSec: 1797649200n,
+    prmsl,
+    u10,
+    v10,
+    apcp: apcp3,
+  });
+  const storedFrame3 = useGzip ? new Uint8Array(gzipSync(rawFrame3)) : rawFrame3;
+
+  const frames = [
+    ...(includeF003
+      ? [
+          {
+            hour: 3,
+            validAt: "2026-12-19T03:00:00Z",
+            path: "20261219T00Z/f003.bin",
+            sourceObjectKey: "gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+            bytes: rawFrame3.byteLength,
+            sha256: "test3",
+            wireBytes: storedFrame3.byteLength,
+            contentEncoding: (useGzip ? "gzip" : "identity") as "gzip" | "identity",
+          },
+        ]
+      : []),
+    {
+      hour: 6,
+      validAt: "2026-12-19T06:00:00Z",
+      path: "20261219T00Z/f006.bin",
+      sourceObjectKey: "gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+      bytes: rawFrame6.byteLength,
+      sha256: "test6",
+      wireBytes: storedFrame6.byteLength,
+      contentEncoding: (useGzip ? "gzip" : "identity") as "gzip" | "identity",
+    },
+  ];
 
   const manifest: WeatherManifest = {
     schemaVersion: "1.0",
@@ -98,45 +149,42 @@ function createTestEnv(useGzip = true) {
     runId: "20261219T00Z",
     issuedAt: "2026-12-19T00:00:00Z",
     updatedAt: "2026-12-19T04:00:00Z",
-    expiresAt: "2099-01-01T00:00:00Z",
+    expiresAt,
     cadenceHours: 3,
     precipBucketHours: 3,
     grid: NZ_REGION.grid,
     variables: STANDARD_VARIABLES,
     artifactPrefix: "20261219T00Z",
-    frames: [
-      {
-        hour: 6,
-        validAt: "2026-12-19T06:00:00Z",
-        path: "20261219T00Z/f006.bin",
-        sourceObjectKey: "gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f006",
-        bytes: rawFrame.byteLength,
-        sha256: "test",
-        wireBytes: storedFrame.byteLength,
-        contentEncoding: useGzip ? "gzip" : "identity",
-      },
-    ],
+    frames,
     bundle: null,
   };
 
-  const bucket = makeMockBucket({
+  const objects: Record<string, MockEntry> = {
     "data/manifest.json": {
       data: new TextEncoder().encode(JSON.stringify(manifest)),
       contentType: "application/json",
     },
     "data/20261219T00Z/f006.bin": {
-      data: storedFrame,
+      data: storedFrame6,
       contentType: "application/octet-stream",
-      contentEncoding: useGzip ? "gzip" : undefined,
+      contentEncoding: contentEncodingOverride ?? (useGzip ? "gzip" : undefined),
     },
-  });
+  };
+  if (includeF003) {
+    objects["data/20261219T00Z/f003.bin"] = {
+      data: storedFrame3,
+      contentType: "application/octet-stream",
+      contentEncoding: contentEncodingOverride ?? (useGzip ? "gzip" : undefined),
+    };
+  }
 
-  return { WEATHER_BUCKET: bucket, storedFrameSize: storedFrame.byteLength };
+  const bucket = makeMockBucket(objects);
+  return { WEATHER_BUCKET: bucket, storedFrameSize: storedFrame6.byteLength };
 }
 
 describe("nz-weather Cloudflare Worker", () => {
   test("serves /data/manifest.json with short cache and CORS", async () => {
-    const env = createTestEnv(true);
+    const env = createTestEnv();
     const res = await worker.fetch(new Request("https://example.com/data/manifest.json"), env);
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toContain("max-age=60");
@@ -146,7 +194,7 @@ describe("nz-weather Cloudflare Worker", () => {
   });
 
   test("handles HEAD /data/{runId}/f006.bin via bucket.head() without streaming body", async () => {
-    const env = createTestEnv(true);
+    const env = createTestEnv();
     const res = await worker.fetch(
       new Request("https://example.com/data/20261219T00Z/f006.bin", { method: "HEAD" }),
       env,
@@ -161,7 +209,7 @@ describe("nz-weather Cloudflare Worker", () => {
   });
 
   test("rejects path traversal and control chars in /data/* with 400 and zero R2 calls", async () => {
-    const env = createTestEnv(true);
+    const env = createTestEnv();
     for (const badUrl of [
       "https://example.com/data/..%2Fsecret.json",
       "https://example.com/data/20261219T00Z/%00bad.bin",
@@ -175,7 +223,7 @@ describe("nz-weather Cloudflare Worker", () => {
   });
 
   test("GET /api/point rejects missing or blank lat/lon with 400 and zero R2 calls", async () => {
-    const env = createTestEnv(true);
+    const env = createTestEnv();
     for (const badUrl of [
       "https://example.com/api/point",
       "https://example.com/api/point?lat=&lon=174.78",
@@ -188,25 +236,72 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(env.WEATHER_BUCKET.getCalls).toHaveLength(0);
   });
 
-  test("GET /api/point decompresses live gzip R2 frame and handles Chatham antimeridian", async () => {
-    const env = createTestEnv(true);
+  test("GET /api/point decompresses live gzip R2 frame, computes 6-hr rolling precip (f003+f006), and handles antimeridian", async () => {
+    const env = createTestEnv({ includeF003: true });
     const res = await worker.fetch(
       new Request("https://example.com/api/point?lat=-43.95&lon=-176.55&hour=6"),
       env,
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      estimate: { prmslHpa: number; rain3HrMm: number; windKnots: number };
+      estimate: { prmslHpa: number; rain3HrMm: number; rain6HrMm: number; windKnots: number };
       stale: boolean;
     };
     expect(body.stale).toBe(false);
     expect(body.estimate.prmslHpa).toBeCloseTo(1012.4, 1);
     expect(body.estimate.rain3HrMm).toBeCloseTo(2.5, 1);
+    expect(body.estimate.rain6HrMm).toBeCloseTo(4.2, 1); // 1.7 (f003) + 2.5 (f006)
     expect(body.estimate.windKnots).toBeGreaterThan(15);
   });
 
-  test("POST /mcp lists tools and executes nz_weather_point_forecast on gzip R2 frame", async () => {
-    const env = createTestEnv(true);
+  test("GET /api/point covers out-of-bounds (0,0), expired manifest (stale:true), missing manifest (503), and br error", async () => {
+    // Out-of-bounds (0, 0) -> 400
+    const oobRes = await worker.fetch(
+      new Request("https://example.com/api/point?lat=0&lon=0&hour=6"),
+      createTestEnv(),
+    );
+    expect(oobRes.status).toBe(400);
+
+    // Expired manifest -> stale: true
+    const staleRes = await worker.fetch(
+      new Request("https://example.com/api/point?lat=-41.29&lon=174.78&hour=6"),
+      createTestEnv({ expiresAt: "2020-01-01T00:00:00Z" }),
+    );
+    expect(staleRes.status).toBe(200);
+    expect(((await staleRes.json()) as { stale: boolean }).stale).toBe(true);
+
+    // Missing manifest -> 503
+    const emptyEnv = { WEATHER_BUCKET: makeMockBucket({}) };
+    const missRes = await worker.fetch(
+      new Request("https://example.com/api/point?lat=-41.29&lon=174.78&hour=6"),
+      emptyEnv,
+    );
+    expect(missRes.status).toBe(503);
+
+    // Unsupported Brotli R2 object throws explicit guidance error
+    const brEnv = createTestEnv({ useGzip: false, contentEncodingOverride: "br" });
+    await expect(
+      worker.fetch(new Request("https://example.com/api/point?lat=-41.29&lon=174.78&hour=6"), brEnv),
+    ).rejects.toThrow(/contentEncoding='br'/);
+  });
+
+  test("POST /mcp handles initialize, tools/list, nz_weather_manifest, nz_weather_point_forecast, invalid JSON, and unknown tool", async () => {
+    const env = createTestEnv();
+
+    // initialize
+    const initRes = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize" }),
+      }),
+      env,
+    );
+    expect(initRes.status).toBe(200);
+    const initJson = (await initRes.json()) as { result: { serverInfo: { name: string } } };
+    expect(initJson.result.serverInfo.name).toBe("nz-weather-mcp");
+
+    // tools/list
     const listRes = await worker.fetch(
       new Request("https://example.com/mcp", {
         method: "POST",
@@ -219,13 +314,32 @@ describe("nz-weather Cloudflare Worker", () => {
     const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
     expect(listJson.result.tools.map((t) => t.name)).toContain("nz_weather_point_forecast");
 
-    const callRes = await worker.fetch(
+    // nz_weather_manifest
+    const manifestCall = await worker.fetch(
       new Request("https://example.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: 2,
+          method: "tools/call",
+          params: { name: "nz_weather_manifest", arguments: {} },
+        }),
+      }),
+      env,
+    );
+    expect(manifestCall.status).toBe(200);
+    const manifestJson = (await manifestCall.json()) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(manifestJson.result.content[0]!.text).runId).toBe("20261219T00Z");
+
+    // nz_weather_point_forecast
+    const callRes = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
           method: "tools/call",
           params: {
             name: "nz_weather_point_forecast",
@@ -243,5 +357,33 @@ describe("nz-weather Cloudflare Worker", () => {
       estimate: { prmslHpa: number };
     };
     expect(parsed.estimate.prmslHpa).toBeCloseTo(1012.4, 1);
+
+    // Invalid JSON -> -32700
+    const badJsonRes = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{not-json",
+      }),
+      env,
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(((await badJsonRes.json()) as { error: { code: number } }).error.code).toBe(-32700);
+
+    // Unknown tool -> -32601
+    const unknownToolRes = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "does_not_exist", arguments: {} },
+        }),
+      }),
+      env,
+    );
+    expect(((await unknownToolRes.json()) as { error: { code: number } }).error.code).toBe(-32601);
   });
 });
