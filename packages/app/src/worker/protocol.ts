@@ -1,0 +1,72 @@
+import type { WeatherManifest } from "@cosmkiwi/nz-weather";
+
+export interface PinCoord {
+  readonly lon: number;
+  readonly lat: number;
+}
+
+export interface PinSample {
+  readonly prmslHpa: number;
+  readonly u10Ms: number;
+  readonly v10Ms: number;
+  readonly rain6HrMm: number;
+}
+
+export interface IsolinePayload {
+  readonly levelValues: Float32Array;
+  readonly lineOffsets: Uint32Array;
+  readonly vertices: Float64Array;
+}
+
+export interface RainBandPayload {
+  readonly bandIndices: Uint32Array;
+  readonly bandMin: Float32Array;
+  readonly bandMax: Float32Array;
+  readonly ringOffsets: Uint32Array;
+  readonly vertices: Float64Array;
+}
+
+export interface WindBarbPayload {
+  /** Flat [lon, lat, uMs, vMs, ...] */
+  readonly data: Float32Array;
+  readonly count: number;
+}
+
+export interface WorkerTelemetry {
+  readonly lerpMs: number;
+  readonly isoMs: number;
+  readonly bandsMs: number;
+  readonly windMs: number;
+  readonly totalWasmMs: number;
+  readonly isoVertices: number;
+  readonly bandVertices: number;
+}
+
+export type WorkerRequest =
+  | { readonly type: "init"; readonly manifest: WeatherManifest }
+  | { readonly type: "loadFrame"; readonly hour: number; readonly buffer: ArrayBuffer }
+  | {
+      readonly type: "compute";
+      readonly requestId: number;
+      readonly hourFloat: number;
+      readonly showIsobars: boolean;
+      readonly showRain: boolean;
+      readonly showWind: boolean;
+      readonly windStride: number;
+      readonly pin: PinCoord | null;
+    };
+
+export type WorkerResponse =
+  | { readonly type: "ready"; readonly spatialCoreVersion: string }
+  | { readonly type: "frameLoaded"; readonly hour: number }
+  | {
+      readonly type: "computed";
+      readonly requestId: number;
+      readonly hourFloat: number;
+      readonly isolines: IsolinePayload | null;
+      readonly rainBands: RainBandPayload | null;
+      readonly windBarbs: WindBarbPayload | null;
+      readonly pinSample: PinSample | null;
+      readonly telemetry: WorkerTelemetry;
+    }
+  | { readonly type: "error"; readonly message: string };
