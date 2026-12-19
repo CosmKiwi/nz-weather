@@ -33,7 +33,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: "https://registry.npmjs.org"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -69,11 +68,16 @@ jobs:
           bun run typecheck
 
       - name: Deploy Cloudflare Worker (when CLOUDFLARE_API_TOKEN is set and not dry_run)
-        if: steps.ver.outputs.dry_run != 'true' && env.CLOUDFLARE_API_TOKEN != ''
+        if: steps.ver.outputs.dry_run != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler deploy --config packages/worker/wrangler.toml
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "CLOUDFLARE_API_TOKEN not set; skipping Cloudflare Worker deploy."
+            exit 0
+          fi
+          bunx wrangler deploy --config packages/worker/wrangler.toml
 
       # Once PRE-PUB-1 (packages/core dist/*.js + dist/*.d.ts) is complete, enable
       # Node 24 OIDC Trusted Publishing here:
