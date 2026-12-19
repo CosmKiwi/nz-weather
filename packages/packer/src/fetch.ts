@@ -50,11 +50,12 @@ export async function fetchGrib2Range(
 }
 
 /**
- * Finds the most recent available GFS 0.25deg cycle that has at least f012 published.
+ * Finds the most recent available GFS 0.25deg cycle that has at least `checkHour` published.
  */
 export async function findLatestAvailableGfsCycle(
   now = new Date(),
   fetchFn: typeof fetch = fetch,
+  checkHour = 12,
 ): Promise<{ dateYmd: string; cycleHh: string }> {
   // Check backwards in 6-hour increments starting from the most recent UTC 6h boundary
   const utcMs = now.getTime();
@@ -68,11 +69,13 @@ export async function findLatestAvailableGfsCycle(
     const d = String(candidate.getUTCDate()).padStart(2, "0");
     const hh = String(candidate.getUTCHours()).padStart(2, "0");
     const dateYmd = `${y}${m}${d}`;
-    const url = `${NOAA_GFS_BASE_URL}/${gfsIdxKey(dateYmd, hh, 12)}`;
+    const url = `${NOAA_GFS_BASE_URL}/${gfsIdxKey(dateYmd, hh, checkHour)}`;
     const res = await fetchFn(url, { method: "HEAD" });
     if (res.ok) {
       return { dateYmd, cycleHh: hh };
     }
   }
-  throw new Error("Could not locate an available NOAA GFS 0.25deg cycle in the last 48 hours");
+  throw new Error(
+    `Could not locate an available NOAA GFS 0.25deg cycle with f${String(checkHour).padStart(3, "0")} in the last 48 hours`,
+  );
 }

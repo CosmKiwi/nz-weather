@@ -58,6 +58,10 @@
 
   let minHour = $derived(loadedHours.length ? loadedHours[0]! : 0);
   let maxHour = $derived(loadedHours.length ? loadedHours[loadedHours.length - 1]! : 24);
+  let totalExpectedFrames = $derived(manifest?.frames.length ?? 0);
+  let isStreaming = $derived(
+    totalExpectedFrames > 0 && loadedHours.length < totalExpectedFrames,
+  );
 
   let isStale = $derived.by(() => {
     if (!manifest) return false;
@@ -231,17 +235,37 @@
         const msg = event.data;
         if (msg.type === "ready") {
           spatialVersion = msg.spatialCoreVersion;
-          // Stream all frames into the worker
+          // Progressive 2-wave streaming:
+          // Wave 1 (f000..f048) loads first for instant 48-hr interactivity,
+          // Wave 2 (f051..f240) streams in background with bounded concurrency.
           void (async () => {
-            for (const f of m.frames) {
-              const r = await fetch(`/data/${f.path}`);
-              if (!r.ok) continue;
-              const buf = await r.arrayBuffer();
-              worker?.postMessage(
-                { type: "loadFrame", hour: f.hour, buffer: buf } satisfies WorkerRequest,
-                [buf],
+            const wave1 = m.frames.filter((f) => f.hour <= 48);
+            const wave2 = m.frames.filter((f) => f.hour > 48);
+
+            const fetchBatch = async (
+              list: typeof m.frames,
+              concurrency: number,
+            ) => {
+              let idx = 0;
+              const runWorker = async () => {
+                while (idx < list.length) {
+                  const f = list[idx++]!;
+                  const r = await fetch(`/data/${f.path}`);
+                  if (!r.ok) continue;
+                  const buf = await r.arrayBuffer();
+                  worker?.postMessage(
+                    { type: "loadFrame", hour: f.hour, buffer: buf } satisfies WorkerRequest,
+                    [buf],
+                  );
+                }
+              };
+              await Promise.all(
+                Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()),
               );
-            }
+            };
+
+            await fetchBatch(wave1, 4);
+            await fetchBatch(wave2, 4);
           })();
         } else if (msg.type === "frameLoaded") {
           loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
@@ -402,7 +426,10 @@
       step="0.1"
       bind:value={hourFloat}
     />
-    <span class="hour-badge">+{hourFloat.toFixed(1)}h</span>
+    {#if isStreaming}
+      <span class="stream-badge">{loadedHours.length}/{totalExpectedFrames}</span>
+    {/if}
+    <span class="hour-badge">D{Math.floor(hourFloat / 24) + 1} · +{hourFloat.toFixed(1)}h</span>
   </footer>
 </div>
 
@@ -648,10 +675,19 @@
     accent-color: #3b82f6;
   }
 
+  .stream-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #1e293b;
+    color: #93c5fd;
+  }
+
   .hour-badge {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 13px;
-    min-width: 56px;
+    min-width: 96px;
     text-align: right;
     color: #cbd5e1;
   }

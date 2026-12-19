@@ -6,6 +6,7 @@ import {
   encodeCWX1,
   NZ_REGION,
   STANDARD_VARIABLES,
+  type BundleEntry,
   type FrameEntry,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
@@ -31,6 +32,16 @@ interface Grib2CropMeta {
   temporal: {
     stat_time_range_length: number | null;
   };
+}
+
+interface RawDecodedHour {
+  readonly hour: number;
+  readonly objectKey: string;
+  readonly prmslHpa: Float32Array;
+  readonly u10: Float32Array;
+  readonly v10: Float32Array;
+  readonly apcpRaw: Float32Array | null;
+  readonly apcpIntervalHours: number | null;
 }
 
 async function decodeAndCrop(
@@ -75,16 +86,113 @@ async function fetchAndCropVar(
   return { grid, meta, wireBytes: fetched.bytes.byteLength };
 }
 
+async function fetchRawHour(
+  dateYmd: string,
+  cycleHh: string,
+  hour: number,
+  tmpDir: string,
+): Promise<RawDecodedHour> {
+  const fff = String(hour).padStart(3, "0");
+  const objectKey = gfsObjectKey(dateYmd, cycleHh, hour);
+  const idxRes = await fetchIdxText(dateYmd, cycleHh, hour);
+  const targets = selectWeatherTargets(parseGfsIdx(idxRes.text));
+
+  if (!targets.prmsl || !targets.u10 || !targets.v10) {
+    throw new Error(`Missing PRMSL/UGRD/VGRD in ${objectKey}.idx`);
+  }
+
+  const apcpEntry = selectShortIntervalApcp(targets.apcpAll, hour);
+
+  const [prmslRes, u10Res, v10Res, apcpRes] = await Promise.all([
+    fetchAndCropVar(objectKey, targets.prmsl, tmpDir, `f${fff}_prmsl`),
+    fetchAndCropVar(objectKey, targets.u10, tmpDir, `f${fff}_u10`),
+    fetchAndCropVar(objectKey, targets.v10, tmpDir, `f${fff}_v10`),
+    apcpEntry
+      ? fetchAndCropVar(objectKey, apcpEntry, tmpDir, `f${fff}_apcp`)
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    hour,
+    objectKey,
+    prmslHpa: convertPrmslPaToHpa(prmslRes.grid),
+    u10: u10Res.grid,
+    v10: v10Res.grid,
+    apcpRaw: apcpRes ? apcpRes.grid : null,
+    apcpIntervalHours: apcpRes ? apcpRes.meta.temporal.stat_time_range_length : null,
+  };
+}
+
+/**
+ * Groups sorted 3-hourly forecast steps into independent 6-hour units:
+ * `[0]`, `[3, 6]`, `[9, 12]`, ..., so 6-hr APCP delta subtraction (`f006 - f003`)
+ * never has cross-worker dependencies and runs fully in parallel.
+ */
+function groupIntoSixHourUnits(sortedHours: readonly number[]): number[][] {
+  const units: number[][] = [];
+  const hourSet = new Set(sortedHours);
+  const visited = new Set<number>();
+
+  for (const h of sortedHours) {
+    if (visited.has(h)) continue;
+    if (h === 0) {
+      units.push([0]);
+      visited.add(0);
+    } else if (h % 6 === 3 && hourSet.has(h + 3)) {
+      units.push([h, h + 3]);
+      visited.add(h);
+      visited.add(h + 3);
+    } else {
+      units.push([h]);
+      visited.add(h);
+    }
+  }
+  return units;
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+
+  async function loop() {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx]!);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => loop());
+  await Promise.all(workers);
+  return results;
+}
+
 export interface PackRunOptions {
   readonly dateYmd: string;
   readonly cycleHh: string;
   readonly hours: readonly number[];
   readonly outDir: string;
+  readonly concurrency?: number;
   readonly writeBrotliSidecar?: boolean;
+  readonly writeBundle?: boolean;
 }
 
 export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest> {
-  const { dateYmd, cycleHh, hours, outDir, writeBrotliSidecar = false } = opts;
+  const {
+    dateYmd,
+    cycleHh,
+    hours,
+    outDir,
+    concurrency = 6,
+    writeBrotliSidecar = false,
+    writeBundle = false,
+  } = opts;
+
+  const tRun0 = performance.now();
   const runId = `${dateYmd}T${cycleHh}Z`;
   const runDir = join(outDir, runId);
   const tmpDir = join(outDir, ".tmp", runId);
@@ -107,86 +215,114 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   const { width, height } = NZ_REGION.grid;
   const cellCount = width * height;
   const sortedHours = [...hours].sort((a, b) => a - b);
+  const units = groupIntoSixHourUnits(sortedHours);
+
+  const packedFrames = new Map<number, { entry: FrameEntry; bytes: Uint8Array }>();
+
+  await runWithConcurrency(units, concurrency, async (unit) => {
+    const tUnit0 = performance.now();
+    // Fetch both hours in the 6-hour unit in parallel
+    const raws = await Promise.all(unit.map((h) => fetchRawHour(dateYmd, cycleHh, h, tmpDir)));
+
+    let prev3HrApcp: Float32Array | null = null;
+    for (const raw of raws) {
+      let apcp3Hr: Float32Array;
+      if (raw.hour === 0 || !raw.apcpRaw) {
+        apcp3Hr = new Float32Array(cellCount);
+        prev3HrApcp = apcp3Hr;
+      } else {
+        const intervalHours = raw.apcpIntervalHours;
+        if (intervalHours !== 3 && intervalHours !== 6) {
+          throw new Error(
+            `Unexpected GRIB2 Template 4.8 interval for ${raw.objectKey}: ${String(intervalHours)}h`,
+          );
+        }
+        apcp3Hr = normalizeApcpTo3Hr(raw.apcpRaw, prev3HrApcp, intervalHours);
+        prev3HrApcp = intervalHours === 3 ? apcp3Hr : null;
+      }
+
+      const validEpochSec = issuedEpochSec + BigInt(raw.hour * 3600);
+      const validAt = new Date(Number(validEpochSec) * 1000).toISOString();
+
+      const cwx1Bytes = encodeCWX1({
+        width,
+        height,
+        forecastHour: raw.hour,
+        validEpochSec,
+        prmsl: raw.prmslHpa,
+        u10: raw.u10,
+        v10: raw.v10,
+        apcp: apcp3Hr,
+      });
+
+      const sha256 = createHash("sha256").update(cwx1Bytes).digest("hex");
+      const brBytes = brotliCompressSync(cwx1Bytes, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+      });
+
+      const fff = String(raw.hour).padStart(3, "0");
+      const relPath = `${runId}/f${fff}.bin`;
+      await Bun.write(join(outDir, relPath), cwx1Bytes);
+      if (writeBrotliSidecar) {
+        await Bun.write(join(outDir, `${relPath}.br`), brBytes);
+      }
+
+      const entry: FrameEntry = {
+        hour: raw.hour,
+        validAt,
+        path: relPath,
+        sourceObjectKey: raw.objectKey,
+        bytes: cwx1Bytes.byteLength,
+        sha256,
+        wireBytes: brBytes.byteLength,
+        contentEncoding: "br",
+      };
+      packedFrames.set(raw.hour, { entry, bytes: cwx1Bytes });
+    }
+
+    const elapsedMs = Math.round(performance.now() - tUnit0);
+    const label = unit.map((h) => `f${String(h).padStart(3, "0")}`).join("+");
+    console.log(`[pack] ${label.padEnd(9)} done in ${elapsedMs}ms`);
+  });
 
   const frames: FrameEntry[] = [];
-  let prev3HrApcp: Float32Array | null = null;
+  const orderedBytes: Uint8Array[] = [];
+  let totalWireBytes = 0;
+  for (const h of sortedHours) {
+    const packed = packedFrames.get(h)!;
+    frames.push(packed.entry);
+    orderedBytes.push(packed.bytes);
+    totalWireBytes += packed.entry.wireBytes ?? packed.entry.bytes;
+  }
 
-  for (const hour of sortedHours) {
-    const t0 = performance.now();
-    const fff = String(hour).padStart(3, "0");
-    const objectKey = gfsObjectKey(dateYmd, cycleHh, hour);
-    const idxRes = await fetchIdxText(dateYmd, cycleHh, hour);
-    const targets = selectWeatherTargets(parseGfsIdx(idxRes.text));
-
-    if (!targets.prmsl || !targets.u10 || !targets.v10) {
-      throw new Error(`Missing PRMSL/UGRD/VGRD in ${objectKey}.idx`);
+  let bundle: BundleEntry | null = null;
+  if (writeBundle && orderedBytes.length > 0) {
+    const totalLen = orderedBytes.reduce((sum, b) => sum + b.byteLength, 0);
+    const concat = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const b of orderedBytes) {
+      concat.set(b, offset);
+      offset += b.byteLength;
     }
-
-    const apcpEntry = selectShortIntervalApcp(targets.apcpAll, hour);
-
-    const [prmslRes, u10Res, v10Res, apcpRes] = await Promise.all([
-      fetchAndCropVar(objectKey, targets.prmsl, tmpDir, `f${fff}_prmsl`),
-      fetchAndCropVar(objectKey, targets.u10, tmpDir, `f${fff}_u10`),
-      fetchAndCropVar(objectKey, targets.v10, tmpDir, `f${fff}_v10`),
-      apcpEntry ? fetchAndCropVar(objectKey, apcpEntry, tmpDir, `f${fff}_apcp`) : Promise.resolve(null),
-    ]);
-
-    const prmslHpa = convertPrmslPaToHpa(prmslRes.grid);
-
-    let apcp3Hr: Float32Array;
-    if (hour === 0 || !apcpRes) {
-      apcp3Hr = new Float32Array(cellCount); // 0.0 mm
-      prev3HrApcp = apcp3Hr;
-    } else {
-      const intervalHours = apcpRes.meta.temporal.stat_time_range_length;
-      if (intervalHours !== 3 && intervalHours !== 6) {
-        throw new Error(
-          `Unexpected GRIB2 Template 4.8 interval for ${objectKey}: ${String(intervalHours)}h`,
-        );
-      }
-      apcp3Hr = normalizeApcpTo3Hr(apcpRes.grid, prev3HrApcp, intervalHours);
-      prev3HrApcp = intervalHours === 3 ? apcp3Hr : null;
-    }
-
-    const validEpochSec = issuedEpochSec + BigInt(hour * 3600);
-    const validAt = new Date(Number(validEpochSec) * 1000).toISOString();
-
-    const cwx1Bytes = encodeCWX1({
-      width,
-      height,
-      forecastHour: hour,
-      validEpochSec,
-      prmsl: prmslHpa,
-      u10: u10Res.grid,
-      v10: v10Res.grid,
-      apcp: apcp3Hr,
-    });
-
-    const sha256 = createHash("sha256").update(cwx1Bytes).digest("hex");
-    const brBytes = brotliCompressSync(cwx1Bytes, {
+    const bundleSha = createHash("sha256").update(concat).digest("hex");
+    const bundleBr = brotliCompressSync(concat, {
       params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
     });
-
-    const relPath = `${runId}/f${fff}.bin`;
-    await Bun.write(join(outDir, relPath), cwx1Bytes);
+    const bundlePath = `${runId}/run.bin`;
+    await Bun.write(join(outDir, bundlePath), concat);
     if (writeBrotliSidecar) {
-      await Bun.write(join(outDir, `${relPath}.br`), brBytes);
+      await Bun.write(join(outDir, `${bundlePath}.br`), bundleBr);
     }
-
-    frames.push({
-      hour,
-      validAt,
-      path: relPath,
-      sourceObjectKey: objectKey,
-      bytes: cwx1Bytes.byteLength,
-      sha256,
-      wireBytes: brBytes.byteLength,
+    bundle = {
+      path: bundlePath,
+      bytes: concat.byteLength,
+      sha256: bundleSha,
+      wireBytes: bundleBr.byteLength,
       contentEncoding: "br",
-    });
-
-    const elapsedMs = Math.round(performance.now() - t0);
+      hours: sortedHours,
+    };
     console.log(
-      `[pack] f${fff} -> ${relPath} | raw=${cwx1Bytes.byteLength} B | br=${brBytes.byteLength} B (${((brBytes.byteLength / cwx1Bytes.byteLength) * 100).toFixed(1)}%) | ${elapsedMs}ms`,
+      `[bundle] ${bundlePath} | raw=${(concat.byteLength / 1024 / 1024).toFixed(2)} MB | br=${(bundleBr.byteLength / 1024 / 1024).toFixed(2)} MB (${((bundleBr.byteLength / concat.byteLength) * 100).toFixed(1)}%)`,
     );
   }
 
@@ -220,11 +356,14 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     variables: STANDARD_VARIABLES,
     artifactPrefix: runId,
     frames,
-    bundle: null,
+    bundle,
   };
 
   const manifestPath = join(outDir, "manifest.json");
   await Bun.write(manifestPath, JSON.stringify(manifest, null, 2));
-  console.log(`\nWrote manifest -> ${manifestPath} (${frames.length} frames)`);
+  const totalSec = ((performance.now() - tRun0) / 1000).toFixed(1);
+  console.log(
+    `\nWrote manifest -> ${manifestPath} (${frames.length} frames, sum br=${(totalWireBytes / 1024 / 1024).toFixed(2)} MB, total ${totalSec}s)`,
+  );
   return manifest;
 }
