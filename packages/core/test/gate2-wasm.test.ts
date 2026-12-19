@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   contourPolygonsFromGrid,
   initSync,
@@ -18,25 +19,51 @@ import {
 } from "../src/index.ts";
 
 const WASM_PATH = join(
-  import.meta.dir,
-  "..",
-  "node_modules",
-  "@cosmkiwi",
-  "edge-spatial-wasm",
-  "web",
+  dirname(fileURLToPath(import.meta.resolve("@cosmkiwi/edge-spatial-wasm/web"))),
   "edge_spatial_wasm_bg.wasm",
 );
 
+initSync({ module: readFileSync(WASM_PATH) });
+
 const RUN_DIR = join(import.meta.dir, "..", "..", "..", "out", "run");
 const MANIFEST_PATH = join(RUN_DIR, "manifest.json");
-
 const hasPackedRun = existsSync(MANIFEST_PATH);
 
-describe.if(hasPackedRun)("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS frames", () => {
-  initSync({ module: readFileSync(WASM_PATH) });
+describe("@cosmkiwi/edge-spatial-wasm synthetic smoke test (always runs in CI)", () => {
+  test("executes sampleGridBilinear, lerpGridFrames, isolinesFromGrid, and contourPolygonsFromGrid", () => {
+    const w = 10;
+    const h = 10;
+    const gridA = new Float32Array(w * h);
+    const gridB = new Float32Array(w * h);
+    for (let r = 0; r < h; r++) {
+      for (let c = 0; c < w; c++) {
+        gridA[r * w + c] = 1000 + c * 2 + r;
+        gridB[r * w + c] = 1004 + c * 2 + r;
+      }
+    }
 
-  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8")) as WeatherManifest;
-  const { width, height, lonMin, latMin, dx, dy } = manifest.grid;
+    const mid = lerpGridFrames(gridA, gridB, 0.5);
+    expect(mid[0]).toBeCloseTo(1002, 4);
+
+    // Antimeridian check: grid spans 175..184°E, sample at -178° (== 182°E)
+    const pPos = sampleGridBilinear(mid, w, h, 175, -45, 1, 1, 182, -40);
+    const pNeg = sampleGridBilinear(mid, w, h, 175, -45, 1, 1, -178, -40);
+    expect(pNeg).toBeCloseTo(pPos, 4);
+
+    using iso = isolinesFromGrid(mid, w, h, 175, -45, 1, 1, new Float32Array([1010, 1014]));
+    expect(iso.levelValues.length).toBeGreaterThan(0);
+    expect(iso.verticesF32.length).toBeGreaterThan(0);
+
+    using bands = contourPolygonsFromGrid(mid, w, h, 175, -45, 1, 1, new Float32Array([1008, 1016, 1030]));
+    expect(bands.bandIndices.length).toBeGreaterThan(0);
+    expect(bands.verticesF32.length).toBeGreaterThan(0);
+  });
+});
+
+if (hasPackedRun) {
+  describe("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS frames", () => {
+    const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8")) as WeatherManifest;
+    const { width, height, lonMin, latMin, dx, dy } = manifest.grid;
 
   function loadFrame(hour: number) {
     const entry = manifest.frames.find((f) => f.hour === hour);
@@ -228,3 +255,4 @@ describe.if(hasPackedRun)("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS fr
     expect(p95).toBeLessThan(16.67);
   });
 });
+}
