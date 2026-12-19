@@ -1,38 +1,42 @@
 import { windFromUV } from "@cosmkiwi/nz-weather";
-import type { IsolinePayload, RainBandPayload, WindBarbPayload } from "../worker/protocol.ts";
+import type {
+  IsolinePayload,
+  PressureCenter,
+  RainBandPayload,
+  WindBarbPayload,
+} from "../worker/protocol.ts";
 import { NZ_TASMAN_COASTLINE } from "./coastline.ts";
 import type { MapProjection } from "./projection.ts";
 
-// MetVUW-inspired 6-hr rainfall wash palette:
+// High-contrast MetVUW-inspired 6-hr rainfall wash palette:
 // [0.5-2, 2-5, 5-10, 10-20, 20-50, 50+] mm
 export const RAIN_BAND_PALETTE: readonly { label: string; color: string }[] = [
-  { label: "0.5–2 mm", color: "rgba(138, 92, 246, 0.32)" },   // soft purple
-  { label: "2–5 mm", color: "rgba(79, 134, 247, 0.45)" },     // cobalt blue
-  { label: "5–10 mm", color: "rgba(34, 184, 207, 0.56)" },    // cyan
-  { label: "10–20 mm", color: "rgba(55, 199, 114, 0.65)" },   // green
-  { label: "20–50 mm", color: "rgba(250, 204, 21, 0.74)" },   // yellow
-  { label: "50+ mm", color: "rgba(239, 68, 68, 0.82)" },      // heavy red
+  { label: "0.5–2 mm", color: "rgba(217, 70, 239, 0.44)" },   // vivid magenta-violet
+  { label: "2–5 mm", color: "rgba(124, 58, 237, 0.56)" },     // electric purple
+  { label: "5–10 mm", color: "rgba(37, 99, 235, 0.68)" },     // cobalt blue
+  { label: "10–20 mm", color: "rgba(16, 185, 129, 0.76)" },   // emerald green
+  { label: "20–50 mm", color: "rgba(250, 204, 21, 0.85)" },   // bright yellow
+  { label: "50+ mm", color: "rgba(239, 68, 68, 0.90)" },      // heavy red
 ];
 
 export function drawBaseMap(ctx: CanvasRenderingContext2D, proj: MapProjection) {
-  // Clean synoptic ocean background
-  ctx.fillStyle = "#e8f1f8";
+  // Clean bright synoptic backdrop so magenta/blue rain wash pops clearly
+  ctx.fillStyle = "#eaf2f8";
   ctx.fillRect(0, 0, proj.widthPx, proj.heightPx);
 
-  // Subtle map frame
-  ctx.fillStyle = "#dfecf6";
+  ctx.fillStyle = "#f4f8fc";
   ctx.fillRect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
 
-  // 5-degree graticule
   ctx.save();
   ctx.beginPath();
   ctx.rect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
   ctx.clip();
 
-  ctx.strokeStyle = "rgba(30, 58, 95, 0.10)";
+  // 5-degree graticule
+  ctx.strokeStyle = "rgba(30, 58, 95, 0.11)";
   ctx.lineWidth = 1;
   ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.fillStyle = "rgba(30, 58, 95, 0.55)";
+  ctx.fillStyle = "rgba(30, 58, 95, 0.60)";
 
   for (let lon = 155; lon <= 185; lon += 5) {
     const [x] = proj.project(lon, proj.latMin);
@@ -52,10 +56,8 @@ export function drawBaseMap(ctx: CanvasRenderingContext2D, proj: MapProjection) 
     ctx.fillText(`${Math.abs(lat)}°S`, proj.offsetX + 5, y - 4);
   }
 
-  // Landmasses
-  ctx.fillStyle = "#d9e2d5";
-  ctx.strokeStyle = "#4b5e4c";
-  ctx.lineWidth = 1.25;
+  // Landmasses (drawn before rain wash, coastline re-stroked cleanly on top)
+  ctx.fillStyle = "#dde5d8";
   for (const poly of NZ_TASMAN_COASTLINE) {
     if (poly.coords.length < 3) continue;
     ctx.beginPath();
@@ -67,9 +69,32 @@ export function drawBaseMap(ctx: CanvasRenderingContext2D, proj: MapProjection) 
     }
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
   }
 
+  ctx.restore();
+}
+
+export function drawCoastlineStroke(ctx: CanvasRenderingContext2D, proj: MapProjection) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
+  ctx.clip();
+
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = 1.2;
+  ctx.lineJoin = "round";
+  for (const poly of NZ_TASMAN_COASTLINE) {
+    if (poly.coords.length < 3) continue;
+    ctx.beginPath();
+    for (let i = 0; i < poly.coords.length; i++) {
+      const [lon, lat] = poly.coords[i]!;
+      const [x, y] = proj.project(lon, lat);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -86,7 +111,6 @@ export function drawRainBands(
   const { bandIndices, ringOffsets, vertices } = bands;
   const numRings = bandIndices.length;
 
-  // Group rings by bandIndex so fills composite cleanly with evenodd holes
   for (let b = 0; b < RAIN_BAND_PALETTE.length; b++) {
     ctx.fillStyle = RAIN_BAND_PALETTE[b]!.color;
     ctx.beginPath();
@@ -130,6 +154,7 @@ export function drawIsobars(
   ctx.lineCap = "round";
 
   const labels: Array<{ x: number; y: number; text: string }> = [];
+  const minLabelDistSq = 72 * 72;
 
   for (let l = 0; l < numLines; l++) {
     const start = lineOffsets[l]!;
@@ -138,7 +163,7 @@ export function drawIsobars(
     if (count < 2) continue;
 
     const hpa = Math.round(levelValues[l]!);
-    ctx.lineWidth = hpa % 20 === 0 ? 1.85 : 1.2;
+    ctx.lineWidth = hpa % 20 === 0 ? 1.9 : 1.25;
 
     ctx.beginPath();
     for (let v = start; v < end; v++) {
@@ -148,31 +173,72 @@ export function drawIsobars(
     }
     ctx.stroke();
 
-    // Place an inline pressure label near the midpoint of longer contours
+    // Place well-spaced inline pressure labels along longer contours
     if (count >= 12) {
-      const mid = start + (count >> 1);
-      const [lx, ly] = proj.project(vertices[mid * 2]!, vertices[mid * 2 + 1]!);
-      if (
-        lx > proj.offsetX + 24 &&
-        lx < proj.offsetX + proj.drawWidth - 24 &&
-        ly > proj.offsetY + 16 &&
-        ly < proj.offsetY + proj.drawHeight - 16
-      ) {
-        labels.push({ x: lx, y: ly, text: String(hpa) });
+      const step = Math.max(45, Math.floor(count / 3));
+      for (let idx = start + Math.min(20, count >> 1); idx < end - 8; idx += step) {
+        const [lx, ly] = proj.project(vertices[idx * 2]!, vertices[idx * 2 + 1]!);
+        if (
+          lx <= proj.offsetX + 28 ||
+          lx >= proj.offsetX + proj.drawWidth - 28 ||
+          ly <= proj.offsetY + 18 ||
+          ly >= proj.offsetY + proj.drawHeight - 18
+        ) {
+          continue;
+        }
+        const overlaps = labels.some((p) => (p.x - lx) ** 2 + (p.y - ly) ** 2 < minLabelDistSq);
+        if (!overlaps) {
+          labels.push({ x: lx, y: ly, text: String(hpa) });
+        }
       }
     }
   }
 
-  // Draw crisp pill labels
-  ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+  // Crisp white halo + red numeral labels
+  ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  ctx.lineWidth = 3.2;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.fillStyle = "#991b1b";
   for (const lbl of labels) {
-    const w = ctx.measureText(lbl.text).width + 6;
-    ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
-    ctx.fillRect(lbl.x - w * 0.5, lbl.y - 6.5, w, 13);
-    ctx.fillStyle = "#991b1b";
-    ctx.fillText(lbl.text, lbl.x, lbl.y + 0.5);
+    ctx.strokeText(lbl.text, lbl.x, lbl.y);
+    ctx.fillText(lbl.text, lbl.x, lbl.y);
+  }
+
+  ctx.restore();
+}
+
+export function drawPressureCenters(
+  ctx: CanvasRenderingContext2D,
+  proj: MapProjection,
+  centers: readonly PressureCenter[],
+) {
+  if (centers.length === 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
+  ctx.clip();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  for (const c of centers) {
+    const [x, y] = proj.project(c.lon, c.lat);
+    const color = c.kind === "H" ? "#1d4ed8" : "#b91c1c";
+
+    ctx.font = "800 18px system-ui, -apple-system, sans-serif";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.fillStyle = color;
+    ctx.strokeText(c.kind, x, y - 4);
+    ctx.fillText(c.kind, x, y - 4);
+
+    ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.lineWidth = 3;
+    const hpaText = String(Math.round(c.hpa));
+    ctx.strokeText(hpaText, x, y + 10);
+    ctx.fillText(hpaText, x, y + 10);
   }
 
   ctx.restore();
@@ -215,7 +281,6 @@ export function drawWindBarbs(
 
     const { speedKnots, fromDeg } = windFromUV(u, v);
     if (speedKnots < 2.5) {
-      // Calm circle
       ctx.beginPath();
       ctx.arc(px, py, 2.2, 0, Math.PI * 2);
       ctx.stroke();
@@ -223,10 +288,8 @@ export function drawWindBarbs(
     }
 
     const fromRad = (fromDeg * Math.PI) / 180;
-    // Upwind unit vector in Canvas2D (+x right, +y down)
     const ux = Math.sin(fromRad);
     const uy = -Math.cos(fromRad);
-    // SH feather unit vector (right of downwind = toward low pressure)
     const fx = uy;
     const fy = -ux;
 
@@ -240,7 +303,6 @@ export function drawWindBarbs(
     let rem = Math.round(speedKnots / 5) * 5;
     let distFromTip = 0;
 
-    // 50-kt pennants
     while (rem >= 50) {
       const b1x = tipX - ux * distFromTip;
       const b1y = tipY - uy * distFromTip;
@@ -253,7 +315,6 @@ export function drawWindBarbs(
       rem -= 50;
     }
 
-    // 10-kt full barbs
     while (rem >= 10) {
       const bx = tipX - ux * distFromTip;
       const by = tipY - uy * distFromTip;
@@ -263,7 +324,6 @@ export function drawWindBarbs(
       rem -= 10;
     }
 
-    // 5-kt half barb (offset slightly inward if it's the only feather)
     if (rem >= 5) {
       if (distFromTip === 0) distFromTip = spacing;
       const bx = tipX - ux * distFromTip;

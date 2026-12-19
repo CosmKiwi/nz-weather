@@ -9,6 +9,7 @@
   import type {
     IsolinePayload,
     PinSample,
+    PressureCenter,
     RainBandPayload,
     WindBarbPayload,
     WorkerRequest,
@@ -29,6 +30,7 @@
   let showWind = $state<boolean>(true);
   let windStride = $state<number>(5);
   let showTelemetry = $state<boolean>(true);
+  let pinPanelOpen = $state<boolean>(true);
 
   let pin = $state<{ lon: number; lat: number; label: string } | null>({
     lon: 174.7762,
@@ -40,6 +42,7 @@
   let isolines = $state<IsolinePayload | null>(null);
   let rainBands = $state<RainBandPayload | null>(null);
   let windBarbs = $state<WindBarbPayload | null>(null);
+  let centers = $state<readonly PressureCenter[]>([]);
   let telemetry = $state<WorkerTelemetry | null>(null);
   let drawMs = $state<number>(0);
 
@@ -118,6 +121,7 @@
       isolines,
       rainBands,
       windBarbs,
+      centers,
       pin,
     });
     drawMs = res.drawMs;
@@ -187,9 +191,27 @@
     requestCompute();
   });
 
+  function handleKeyDown(event: KeyboardEvent) {
+    const tag = (event.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.code === "Space") {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.code === "ArrowRight") {
+      event.preventDefault();
+      const step = event.shiftKey ? 1 : 3;
+      hourFloat = Math.min(maxHour, Math.round((hourFloat + step) * 10) / 10);
+    } else if (event.code === "ArrowLeft") {
+      event.preventDefault();
+      const step = event.shiftKey ? 1 : 3;
+      hourFloat = Math.max(minHour, Math.round((hourFloat - step) * 10) / 10);
+    }
+  }
+
   onMount(async () => {
     const onResize = () => redrawCanvas();
     window.addEventListener("resize", onResize);
+    window.addEventListener("keydown", handleKeyDown);
 
     try {
       const res = await fetch("/data/manifest.json");
@@ -231,6 +253,7 @@
           isolines = msg.isolines;
           rainBands = msg.rainBands;
           windBarbs = msg.windBarbs;
+          centers = msg.centers;
           pinSample = msg.pinSample;
           telemetry = msg.telemetry;
           redrawCanvas();
@@ -250,6 +273,7 @@
 
     return () => {
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   });
 
@@ -292,44 +316,54 @@
 
     <canvas bind:this={canvasEl} class="synoptic-canvas" onclick={handleCanvasClick}></canvas>
 
-    <aside class="pin-panel">
-      <div class="address-box">
-        <AddressComplete
-          country="nz"
-          mode="local"
-          placeholder="Pin any NZ address…"
-          onSelect={handleAddressSelect}
-        />
-      </div>
+    <aside class="pin-panel" class:collapsed={!pinPanelOpen}>
+      <button
+        class="panel-toggle"
+        onclick={() => (pinPanelOpen = !pinPanelOpen)}
+        aria-expanded={pinPanelOpen}
+      >
+        {pinPanelOpen ? "Hide Pin" : pin ? `Pin: ${pin.label}` : "Pin Address"}
+      </button>
 
-      {#if pin && pinSample}
-        <div class="readout">
-          <div class="readout-title">{pin.label}</div>
-          <div class="readout-grid">
-            <div>
-              <span class="k">MSLP</span>
-              <strong>{pinSample.prmslHpa.toFixed(1)} hPa</strong>
-            </div>
-            <div>
-              <span class="k">Wind</span>
-              <strong>
-                {#if pinWind}
-                  {pinWind.speedKnots.toFixed(0)} kt {compassDir(pinWind.fromDeg)}
-                {:else}
-                  —
-                {/if}
-              </strong>
-            </div>
-            <div>
-              <span class="k">6h Rain</span>
-              <strong>{pinSample.rain6HrMm.toFixed(1)} mm</strong>
-            </div>
-          </div>
-          <div class="disclaimer">
-            Interpolated 0.25° GFS model grid (~21×28 km at 41°S) — not terrain-adjusted or station observations.
-            Addresses: LINZ Data Service (CC BY 4.0).
-          </div>
+      {#if pinPanelOpen}
+        <div class="address-box">
+          <AddressComplete
+            country="nz"
+            mode="local"
+            placeholder="Pin any NZ address…"
+            onSelect={handleAddressSelect}
+          />
         </div>
+
+        {#if pin && pinSample}
+          <div class="readout">
+            <div class="readout-title">{pin.label}</div>
+            <div class="readout-grid">
+              <div>
+                <span class="k">MSLP</span>
+                <strong>{pinSample.prmslHpa.toFixed(1)} hPa</strong>
+              </div>
+              <div>
+                <span class="k">Wind</span>
+                <strong>
+                  {#if pinWind}
+                    {pinWind.speedKnots.toFixed(0)} kt {compassDir(pinWind.fromDeg)}
+                  {:else}
+                    —
+                  {/if}
+                </strong>
+              </div>
+              <div>
+                <span class="k">6h Rain</span>
+                <strong>{pinSample.rain6HrMm.toFixed(1)} mm</strong>
+              </div>
+            </div>
+            <div class="disclaimer">
+              Interpolated 0.25° GFS model grid (~21×28 km at 41°S) — not terrain-adjusted or station observations.
+              Addresses: LINZ Data Service (CC BY 4.0).
+            </div>
+          </div>
+        {/if}
       {/if}
     </aside>
 
@@ -466,11 +500,31 @@
     position: absolute;
     top: 12px;
     left: 12px;
-    width: 300px;
+    width: min(300px, calc(100vw - 24px));
     z-index: 10;
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .pin-panel.collapsed {
+    width: auto;
+  }
+
+  .panel-toggle {
+    align-self: flex-start;
+    background: rgba(15, 23, 42, 0.86);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .panel-toggle:hover {
+    background: rgba(30, 41, 59, 0.95);
   }
 
   .address-box {

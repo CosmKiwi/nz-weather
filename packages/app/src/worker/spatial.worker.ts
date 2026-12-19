@@ -16,6 +16,7 @@ import {
 import type {
   IsolinePayload,
   PinSample,
+  PressureCenter,
   RainBandPayload,
   WindBarbPayload,
   WorkerRequest,
@@ -68,6 +69,71 @@ function bracketHours(hourFloat: number): { hA: number; hB: number; t: number } 
   const hB = sortedHours[hi]!;
   const t = hB === hA ? 0 : (hourFloat - hA) / (hB - hA);
   return { hA, hB, t };
+}
+
+/**
+ * Detects synoptic High (H) and Low (L) MSLP centers using a local window extrema scan
+ * with minimum angular separation so only true synoptic features are plotted.
+ */
+function findPressureCenters(
+  prmsl: Float32Array,
+  width: number,
+  height: number,
+  lonMin: number,
+  latMin: number,
+  dx: number,
+  dy: number,
+): PressureCenter[] {
+  const radius = 6; // 1.5° neighborhood
+  const candidates: PressureCenter[] = [];
+
+  for (let r = radius; r < height - radius; r++) {
+    for (let c = radius; c < width - radius; c++) {
+      const val = prmsl[r * width + c]!;
+      if (!Number.isFinite(val)) continue;
+      const isHighCandidate = val >= 1016;
+      const isLowCandidate = val <= 1008;
+      if (!isHighCandidate && !isLowCandidate) continue;
+
+      let isMax = isHighCandidate;
+      let isMin = isLowCandidate;
+
+      for (let dr = -radius; dr <= radius && (isMax || isMin); dr++) {
+        const rowOff = (r + dr) * width;
+        for (let dc = -radius; dc <= radius; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const nb = prmsl[rowOff + c + dc]!;
+          if (!Number.isFinite(nb)) continue;
+          if (isMax && nb >= val) isMax = false;
+          if (isMin && nb <= val) isMin = false;
+        }
+      }
+
+      if (isMax) {
+        candidates.push({ kind: "H", lon: lonMin + c * dx, lat: latMin + r * dy, hpa: val });
+      } else if (isMin) {
+        candidates.push({ kind: "L", lon: lonMin + c * dx, lat: latMin + r * dy, hpa: val });
+      }
+    }
+  }
+
+  // Sort strongest centers first (highest H, lowest L) and enforce >= 6.5° separation per kind
+  candidates.sort((a, b) => {
+    const scoreA = a.kind === "H" ? a.hpa - 1013 : 1013 - a.hpa;
+    const scoreB = b.kind === "H" ? b.hpa - 1013 : 1013 - b.hpa;
+    return scoreB - scoreA;
+  });
+
+  const kept: PressureCenter[] = [];
+  const minDistSq = 6.5 * 6.5;
+  for (const cand of candidates) {
+    const tooClose = kept.some(
+      (k) => k.kind === cand.kind && (k.lon - cand.lon) ** 2 + (k.lat - cand.lat) ** 2 < minDistSq,
+    );
+    if (!tooClose) kept.push(cand);
+    if (kept.length >= 8) break;
+  }
+  return kept;
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
@@ -213,6 +279,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         windMs = performance.now() - t0;
       }
 
+      const centers = msg.showIsobars
+        ? findPressureCenters(prmsl, width, height, lonMin, latMin, dx, dy)
+        : [];
+
       let pinSample: PinSample | null = null;
       if (msg.pin && u10 && v10) {
         const { lon, lat } = msg.pin;
@@ -233,6 +303,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           isolines,
           rainBands,
           windBarbs,
+          centers,
           pinSample,
           telemetry: {
             lerpMs,

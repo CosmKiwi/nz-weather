@@ -32,6 +32,13 @@ export interface WindBarbPayload {
   readonly count: number;
 }
 
+export interface PressureCenter {
+  readonly kind: "H" | "L";
+  readonly lon: number;
+  readonly lat: number;
+  readonly hpa: number;
+}
+
 export interface WorkerTelemetry {
   readonly lerpMs: number;
   readonly isoMs: number;
@@ -66,6 +73,7 @@ export type WorkerResponse =
       readonly isolines: IsolinePayload | null;
       readonly rainBands: RainBandPayload | null;
       readonly windBarbs: WindBarbPayload | null;
+      readonly centers: readonly PressureCenter[];
       readonly pinSample: PinSample | null;
       readonly telemetry: WorkerTelemetry;
     }
