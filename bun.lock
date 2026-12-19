@@ -11,7 +11,7 @@
       "dependencies": {
         "@cosmkiwi/anz-address": "latest",
         "@cosmkiwi/anz-address-svelte": "latest",
-        "@cosmkiwi/edge-spatial-wasm": "^0.2.7",
+        "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
         "@cosmkiwi/nz-weather": "workspace:*",
       },
       "devDependencies": {
@@ -25,7 +25,7 @@
       "name": "@cosmkiwi/nz-weather",
       "version": "0.1.0",
       "dependencies": {
-        "@cosmkiwi/edge-spatial-wasm": "^0.2.7",
+        "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
       },
     },
     "packages/packer": {
@@ -41,7 +41,7 @@
 
     "@cosmkiwi/anz-address-svelte": ["@cosmkiwi/anz-address-svelte@0.4.3", "", { "dependencies": { "@cosmkiwi/anz-address": "^0.4.3" }, "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-qYjPDg4+gZwjTYGAjboNzDvBuyJ/JC+b/onqDXF2naqGT4fEetIMQ71P3C8bnPo+OJRDKLa2Gqn7jP9+WzuuQA=="],
 
-    "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.2.7", "", {}, "sha512-t0xsy0GGcT+bYdD8U3Jdb8U9tIFrbVWVo4agQ9uHZ93pURCy086dPlJsu9aa2EtO+AiSjIBP3vaDN93h4ZdU0Q=="],
+    "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.2.8", "", {}, "sha512-YiE5CeNVd5zEkuqaQRT2TdJU+moKv24RNRHGtNXwIaf5+wK1rXIy0pUyUS+6qB5cpFCGCHlrRtA16+buRhvRsQ=="],
 
     "@cosmkiwi/nz-weather": ["@cosmkiwi/nz-weather@workspace:packages/core"],
 

@@ -11,7 +11,7 @@
   "dependencies": {
     "@cosmkiwi/anz-address": "latest",
     "@cosmkiwi/anz-address-svelte": "latest",
-    "@cosmkiwi/edge-spatial-wasm": "^0.2.7",
+    "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
     "@cosmkiwi/nz-weather": "workspace:*"
   },
   "devDependencies": {

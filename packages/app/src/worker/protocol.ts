@@ -15,7 +15,7 @@ export interface PinSample {
 export interface IsolinePayload {
   readonly levelValues: Float32Array;
   readonly lineOffsets: Uint32Array;
-  readonly vertices: Float64Array;
+  readonly vertices: Float32Array;
 }
 
 export interface RainBandPayload {
@@ -23,7 +23,7 @@ export interface RainBandPayload {
   readonly bandMin: Float32Array;
   readonly bandMax: Float32Array;
   readonly ringOffsets: Uint32Array;
-  readonly vertices: Float64Array;
+  readonly vertices: Float32Array;
 }
 
 export interface WindBarbPayload {

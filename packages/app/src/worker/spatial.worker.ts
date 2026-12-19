@@ -211,7 +211,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         using iso = isolinesFromGrid(prmsl, width, height, lonMin, latMin, dx, dy, ISOBAR_LEVELS);
         const levelValues = iso.levelValues;
         const lineOffsets = iso.lineOffsets;
-        const vertices = iso.vertices;
+        const vertices = iso.verticesF32;
         isoMs = performance.now() - t0;
         isoVertices = vertices.length / 2;
         isolines = { levelValues, lineOffsets, vertices };
@@ -237,7 +237,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const bandMin = bands.bandMin;
         const bandMax = bands.bandMax;
         const ringOffsets = bands.ringOffsets;
-        const vertices = bands.vertices;
+        const vertices = bands.verticesF32;
         bandsMs = performance.now() - t0;
         bandVertices = vertices.length / 2;
         rainBands = { bandIndices, bandMin, bandMax, ringOffsets, vertices };

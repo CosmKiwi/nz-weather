@@ -123,21 +123,24 @@ describe.if(hasPackedRun)("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS fr
     );
 
     const numLines = iso.levelValues.length;
-    const numVerts = iso.vertices.length / 2;
+    const vertsF32 = iso.verticesF32;
+    const numVerts = vertsF32.length / 2;
     expect(numLines).toBeGreaterThan(0);
     expect(numVerts).toBeGreaterThan(100);
     expect(iso.lineOffsets.length).toBe(numLines + 1);
 
-    for (let i = 0; i < iso.vertices.length; i += 2) {
-      const x = iso.vertices[i]!;
-      const y = iso.vertices[i + 1]!;
-      expect(x).toBeGreaterThanOrEqual(lonMin - 1e-6);
-      expect(x).toBeLessThanOrEqual(lonMin + (width - 1) * dx + 1e-6);
-      expect(y).toBeGreaterThanOrEqual(latMin - 1e-6);
-      expect(y).toBeLessThanOrEqual(latMin + (height - 1) * dy + 1e-6);
+    for (let i = 0; i < vertsF32.length; i += 2) {
+      const x = vertsF32[i]!;
+      const y = vertsF32[i + 1]!;
+      expect(x).toBeGreaterThanOrEqual(lonMin - 1e-4);
+      expect(x).toBeLessThanOrEqual(lonMin + (width - 1) * dx + 1e-4);
+      expect(y).toBeGreaterThanOrEqual(latMin - 1e-4);
+      expect(y).toBeLessThanOrEqual(latMin + (height - 1) * dy + 1e-4);
     }
 
-    console.log(`  [Isolines f006] ${numLines} polylines, ${numVerts} vertices (${(iso.vertices.byteLength / 1024).toFixed(1)} KB Float64)`);
+    console.log(
+      `  [Isolines f006] ${numLines} polylines, ${numVerts} vertices (${(vertsF32.byteLength / 1024).toFixed(1)} KB Float32)`,
+    );
   });
 
   test("contourPolygonsFromGrid extracts watertight 6-hr rainfall bands", () => {
@@ -158,21 +161,24 @@ describe.if(hasPackedRun)("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS fr
     );
 
     const numRings = bands.bandIndices.length;
-    const numVerts = bands.vertices.length / 2;
+    const vertsF32 = bands.verticesF32;
+    const numVerts = vertsF32.length / 2;
     expect(numRings).toBeGreaterThan(0);
     expect(numVerts).toBeGreaterThan(50);
     expect(bands.ringOffsets.length).toBe(numRings + 1);
 
-    for (let i = 0; i < bands.vertices.length; i += 2) {
-      const x = bands.vertices[i]!;
-      const y = bands.vertices[i + 1]!;
-      expect(x).toBeGreaterThanOrEqual(lonMin - 1e-6);
-      expect(x).toBeLessThanOrEqual(lonMin + (width - 1) * dx + 1e-6);
-      expect(y).toBeGreaterThanOrEqual(latMin - 1e-6);
-      expect(y).toBeLessThanOrEqual(latMin + (height - 1) * dy + 1e-6);
+    for (let i = 0; i < vertsF32.length; i += 2) {
+      const x = vertsF32[i]!;
+      const y = vertsF32[i + 1]!;
+      expect(x).toBeGreaterThanOrEqual(lonMin - 1e-4);
+      expect(x).toBeLessThanOrEqual(lonMin + (width - 1) * dx + 1e-4);
+      expect(y).toBeGreaterThanOrEqual(latMin - 1e-4);
+      expect(y).toBeLessThanOrEqual(latMin + (height - 1) * dy + 1e-4);
     }
 
-    console.log(`  [Rain Bands f003+f006] ${numRings} rings, ${numVerts} vertices (${(bands.vertices.byteLength / 1024).toFixed(1)} KB Float64)`);
+    console.log(
+      `  [Rain Bands f003+f006] ${numRings} rings, ${numVerts} vertices (${(vertsF32.byteLength / 1024).toFixed(1)} KB Float32)`,
+    );
   });
 
   test("lerpGridFrames + 100-frame 60 FPS scrubbing micro-benchmark", () => {
@@ -203,9 +209,9 @@ describe.if(hasPackedRun)("Gate 2: @cosmkiwi/edge-spatial-wasm on real NZ GFS fr
       const rain = lerpGridFrames(rainA, rainB, t);
       using iso = isolinesFromGrid(prmsl, width, height, lonMin, latMin, dx, dy, levels);
       using bands = contourPolygonsFromGrid(rain, width, height, lonMin, latMin, dx, dy, rainThresholds);
-      // Access buffers to force WASM -> JS transfer just like the Web Worker will
-      const _v1 = iso.vertices;
-      const _v2 = bands.vertices;
+      // Access Float32 buffers to measure real WASM -> JS transfer
+      const _v1 = iso.verticesF32;
+      const _v2 = bands.verticesF32;
       const _p = sampleGridBilinear(prmsl, width, height, lonMin, latMin, dx, dy, 174.7762, -41.2865);
       if (_v1.length === -1 || _v2.length === -1 || Number.isNaN(_p)) throw new Error("unreachable");
       times.push(performance.now() - t0);
