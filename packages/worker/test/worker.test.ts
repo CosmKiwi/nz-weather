@@ -386,4 +386,24 @@ describe("nz-weather Cloudflare Worker", () => {
     );
     expect(((await unknownToolRes.json()) as { error: { code: number } }).error.code).toBe(-32601);
   });
+
+  test("serves /llms.txt as markdown with CORS and redirects /llms-full.txt with 302 + CORS", async () => {
+    const env = createTestEnv();
+
+    const llmsRes = await worker.fetch(new Request("https://example.com/llms.txt"), env);
+    expect(llmsRes.status).toBe(200);
+    expect(llmsRes.headers.get("Content-Type")).toContain("text/markdown");
+    expect(llmsRes.headers.get("Cache-Control")).toContain("max-age=3600");
+    expect(llmsRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    const text = await llmsRes.text();
+    expect(text).toContain("@cosmkiwi/nz-weather");
+    expect(text).toContain("Choosing the Right Surface");
+
+    const fullRes = await worker.fetch(new Request("https://example.com/llms-full.txt"), env);
+    expect(fullRes.status).toBe(302);
+    expect(fullRes.headers.get("Location")).toBe(
+      "https://cosmkiwi.github.io/nz-weather/llms-full.txt",
+    );
+    expect(fullRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
 });

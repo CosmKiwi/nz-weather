@@ -5,6 +5,9 @@ import {
   type GridSpec,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
+import { LLMS_TXT } from "./llms-text.ts";
+
+const LLMS_FULL_URL = "https://cosmkiwi.github.io/nz-weather/llms-full.txt";
 
 export interface R2ObjectMetaLike {
   readonly key: string;
@@ -444,11 +447,41 @@ export default {
       return handleMcp(request, env);
     }
 
-    // 4. Health / discovery
+    // 4. LLM / Agent discovery endpoints
+    if (path === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(request.method === "HEAD" ? null : LLMS_TXT, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          ...CORS_HEADERS,
+        },
+      });
+    }
+
+    if (path === "/llms-full.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: LLMS_FULL_URL,
+          "Cache-Control": "public, max-age=3600",
+          ...CORS_HEADERS,
+        },
+      });
+    }
+
+    // 5. Health / discovery
     if (path === "/" || path === "/health") {
       return jsonResponse({
         service: "@cosmkiwi/nz-weather-worker",
-        endpoints: ["/data/manifest.json", "/data/{runId}/f{FFF}.bin", "/api/point", "/mcp"],
+        endpoints: [
+          "/data/manifest.json",
+          "/data/{runId}/f{FFF}.bin",
+          "/api/point",
+          "/mcp",
+          "/llms.txt",
+          "/llms-full.txt",
+        ],
       });
     }
 

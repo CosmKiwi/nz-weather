@@ -1,0 +1,74 @@
+# `@cosmkiwi/nz-weather` (v0.1.0)
+
+> High-signal New Zealand & Tasman Sea synoptic weather infrastructure: NOAA GFS 0.25° byte-range ingestion, compact `CWX1` binary frames on Cloudflare R2, Cloudflare Worker REST + MCP edge API, and a 60 FPS Svelte 5 PWA powered by `@cosmkiwi/edge-spatial-wasm` and `@cosmkiwi/anz-address-svelte`.
+
+- **Docs Site:** https://cosmkiwi.github.io/nz-weather/
+- **Full Reference:** https://cosmkiwi.github.io/nz-weather/llms-full.txt
+- **Guides:**
+  - Wire Format (`CWX1` + `manifest.json`): https://cosmkiwi.github.io/nz-weather/guides/wire-format.md
+  - Edge API & MCP: https://cosmkiwi.github.io/nz-weather/guides/edge-api-and-mcp.md
+  - Packer & Self-Hosting: https://cosmkiwi.github.io/nz-weather/guides/packer-and-self-hosting.md
+- **Repository Docs (Raw Markdown):**
+  - README: https://raw.githubusercontent.com/CosmKiwi/nz-weather/main/README.md
+  - Architecture: https://raw.githubusercontent.com/CosmKiwi/nz-weather/main/ARCHITECTURE.md
+  - Roadmap: https://raw.githubusercontent.com/CosmKiwi/nz-weather/main/ROADMAP.md
+  - Agents Guide: https://raw.githubusercontent.com/CosmKiwi/nz-weather/main/AGENTS.md
+
+---
+
+## Choosing the Right Surface
+
+| Goal | Recommended Surface | Notes |
+| :--- | :--- | :--- |
+| Decode `CWX1` frames / 6-hr precip / wind vectors | `@cosmkiwi/nz-weather` (`packages/core`) | Zero runtime dependencies; TypeScript ESM (`decodeCWX1`, `encodeCWX1`, `combinePrecip6Hr`, `windFromUV`). |
+| Point forecast from any app or script | Edge Worker `GET /api/point?lat=&lon=&hour=` | Zero client download; antimeridian-safe bilinear interpolation over 0.25° GFS grid. |
+| AI agent / LLM tool calls | Edge Worker `POST /mcp` (JSON-RPC 2.0) | Tools: `nz_weather_manifest`, `nz_weather_point_forecast`. |
+| Interactive 60 FPS synoptic map + street pin | `packages/app` (Svelte 5 PWA) | Canvas2D + Web Worker (`@cosmkiwi/edge-spatial-wasm/web`, `verticesF32`) + `@cosmkiwi/anz-address-svelte`. |
+| Pack NOAA GFS 0.25° runs & publish to R2 | `@cosmkiwi/nz-weather-pack` (`bun run pack:run`) | Pure-Rust `grib2-crop` (`grib 0.21.1` `wasm-default`, zero C deps) + parallel HTTP 206 Range fetches. |
+
+---
+
+## Critical Gotchas
+
+1. **Honest 0.25° model resolution:** Data is an interpolated **0.25° NOAA GFS numerical model grid** (~21 × 28 km at 41°S) — **not** terrain-adjusted forecasts or station observations. Always surface provenance and disclaimers in UIs.
+2. **Antimeridian longitude wrapping (Chatham Islands):** The NZ/Tasman grid spans monotonic `150.0°E..190.0°E` (`170°W`). Negative WGS84 longitudes (e.g. `-176.55°`) are automatically wrapped (`lon < 0 ? lon + 360 : lon`) across `sampleGridBilinearTS`, `@cosmkiwi/edge-spatial-wasm`, and `projection.ts`.
+3. **3-hour incremental `apcp` vs. 6-hour rainfall wash:** Every `CWX1` frame stores a uniform **3-hour incremental** precipitation total (`precipBucketHours: 3`). Call `combinePrecip6Hr(prev3Hr, curr3Hr)` for MetVUW-style rolling 6-hour rainfall totals.
+4. **R2 transport encoding defaults to `gzip`:** `publishRunToR2()` defaults to `Content-Encoding: gzip` so both browsers and Cloudflare Workers' `DecompressionStream("gzip")` (used by `/api/point` and `/mcp`) decode frames natively. Only use `--r2-encoding br` for static-only buckets without Worker point queries.
+5. **Freshness semantics (`issuedAt` vs `updatedAt` vs `expiresAt`):** `issuedAt` is the NOAA GFS cycle init time; `updatedAt` is publication time; `expiresAt` is `issuedAt + 12h`. A `stale: true` run still serves valid forecast data and should be badged clearly rather than dropped.
+6. **Integrity vs. transport bytes:** `bytes` and `sha256` in `manifest.json` **always** describe the **uncompressed `CWX1` binary** (what `fetch()` delivers after transparent decompression). `wireBytes` and `contentEncoding` describe HTTP transport.
+
+---
+
+## Canonical Recipes
+
+### 1. Decode `CWX1` Frames & Compute Rolling 6-Hr Rain (`@cosmkiwi/nz-weather`)
+```ts
+import { combinePrecip6Hr, decodeCWX1, windFromUV } from "@cosmkiwi/nz-weather";
+
+const [buf3, buf6] = await Promise.all([
+  fetch("/data/20261219T06Z/f003.bin").then((r) => r.arrayBuffer()),
+  fetch("/data/20261219T06Z/f006.bin").then((r) => r.arrayBuffer()),
+]);
+const f003 = decodeCWX1(buf3);
+const f006 = decodeCWX1(buf6);
+const rain6Hr = combinePrecip6Hr(f003.apcp, f006.apcp);
+const wind = windFromUV(f006.u10[0]!, f006.v10[0]!); // { speedMs, speedKnots, fromDeg }
+```
+
+### 2. Edge REST Point Forecast (`GET /api/point`)
+```bash
+curl "https://<your-worker>/api/point?lat=-41.2865&lon=174.7762&hour=6"
+```
+
+### 3. Edge MCP Tool Call (`POST /mcp`)
+```bash
+curl -X POST "https://<your-worker>/mcp" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nz_weather_point_forecast","arguments":{"lat":-43.95,"lon":-176.55,"hour":6}}}'
+```
+
+### 4. Pack & Atomically Publish a 10-Day GFS Run (`packages/packer`)
+```bash
+bun run build:grib2-crop
+bun run pack:run --max-hour 240 --concurrency 8 --bundle --publish-r2
+```

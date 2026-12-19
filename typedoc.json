@@ -1,0 +1,23 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "@cosmkiwi/nz-weather",
+  "entryPoints": [
+    "packages/core/src/index.ts",
+    "packages/packer/src/index.ts"
+  ],
+  "projectDocuments": [
+    "docs/wire-format.md",
+    "docs/edge-api-and-mcp.md",
+    "docs/packer-and-self-hosting.md"
+  ],
+  "tsconfig": "tsconfig.docs.json",
+  "out": "docs-site",
+  "readme": "README.md",
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "navigationLinks": {
+    "GitHub": "https://github.com/CosmKiwi/nz-weather",
+    "llms.txt": "./llms.txt",
+    "llms-full.txt": "./llms-full.txt"
+  }
+}

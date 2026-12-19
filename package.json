@@ -11,10 +11,13 @@
     "probe:gfs": "bun run packages/packer/src/probe.ts",
     "pack:run": "bun run packages/packer/src/cli.ts",
     "dev:app": "bun run --cwd packages/app dev",
-    "build:app": "bun run --cwd packages/app build"
+    "build:app": "bun run --cwd packages/app build",
+    "docs:ts": "bunx typedoc",
+    "docs:llms": "bun run scripts/generate-llms-docs.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
-    "typescript": "^7.1.2"
+    "typedoc": "^0.28.20",
+    "typescript": "^5.9.3"
   }
 }
