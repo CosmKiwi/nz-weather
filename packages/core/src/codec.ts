@@ -1,0 +1,204 @@
+import { STANDARD_VARIABLES } from "./regions.ts";
+import type { CWX1Header, DecodedWeatherFrame, VariableSpec } from "./types.ts";
+
+export const CWX1_HEADER_BYTES = 32;
+export const CWX1_MAGIC = "CWX1" as const;
+export const CWX1_VERSION = 1;
+export const CWX1_FLAG_MISSING_SENTINELS = 0x0001;
+
+const MAGIC_BYTES = [0x43, 0x57, 0x58, 0x31] as const; // "CWX1"
+
+export interface EncodeCWX1Input {
+  readonly width: number;
+  readonly height: number;
+  readonly forecastHour: number;
+  readonly validEpochSec: bigint | number;
+  readonly prmsl: Float32Array;
+  readonly u10: Float32Array;
+  readonly v10: Float32Array;
+  readonly apcp: Float32Array;
+  readonly flags?: number;
+}
+
+export function expectedCWX1ByteLength(width: number, height: number, varCount = 4): number {
+  return CWX1_HEADER_BYTES + width * height * varCount * 2;
+}
+
+export function encodeCWX1(input: EncodeCWX1Input): Uint8Array {
+  const { width, height, forecastHour, prmsl, u10, v10, apcp } = input;
+  const cellCount = width * height;
+  if (
+    prmsl.length !== cellCount ||
+    u10.length !== cellCount ||
+    v10.length !== cellCount ||
+    apcp.length !== cellCount
+  ) {
+    throw new RangeError(
+      `CWX1 plane length mismatch: expected ${cellCount} cells (${width}x${height})`,
+    );
+  }
+
+  const varCount = STANDARD_VARIABLES.length;
+  const flags = input.flags ?? CWX1_FLAG_MISSING_SENTINELS;
+  const validEpochSec =
+    typeof input.validEpochSec === "bigint"
+      ? input.validEpochSec
+      : BigInt(Math.trunc(input.validEpochSec));
+
+  const buf = new ArrayBuffer(expectedCWX1ByteLength(width, height, varCount));
+  const view = new DataView(buf);
+
+  // Explicit little-endian 32-byte header
+  view.setUint8(0, MAGIC_BYTES[0]);
+  view.setUint8(1, MAGIC_BYTES[1]);
+  view.setUint8(2, MAGIC_BYTES[2]);
+  view.setUint8(3, MAGIC_BYTES[3]);
+  view.setUint16(4, CWX1_VERSION, true);
+  view.setUint16(6, flags, true);
+  view.setUint16(8, width, true);
+  view.setUint16(10, height, true);
+  view.setUint16(12, forecastHour, true);
+  view.setUint16(14, varCount, true);
+  view.setBigInt64(16, validEpochSec, true);
+  // Bytes 24..32 remain zero-filled
+
+  const planes: readonly Float32Array[] = [prmsl, u10, v10, apcp];
+  let byteOffset = CWX1_HEADER_BYTES;
+
+  for (let p = 0; p < varCount; p++) {
+    const spec = STANDARD_VARIABLES[p]!;
+    const src = planes[p]!;
+    const invScale = 1 / spec.scale;
+
+    if (spec.dtype === "int16") {
+      for (let i = 0; i < cellCount; i++) {
+        const v = src[i]!;
+        let q: number;
+        if (!Number.isFinite(v)) {
+          q = spec.missing;
+        } else {
+          const rounded = Math.round(v * invScale);
+          q = rounded < -32767 ? -32767 : rounded > 32767 ? 32767 : rounded;
+        }
+        view.setInt16(byteOffset, q, true);
+        byteOffset += 2;
+      }
+    } else {
+      for (let i = 0; i < cellCount; i++) {
+        const v = src[i]!;
+        let q: number;
+        if (!Number.isFinite(v)) {
+          q = spec.missing;
+        } else {
+          const rounded = Math.round(v * invScale);
+          q = rounded < 0 ? 0 : rounded > 65534 ? 65534 : rounded;
+        }
+        view.setUint16(byteOffset, q, true);
+        byteOffset += 2;
+      }
+    }
+  }
+
+  return new Uint8Array(buf);
+}
+
+export function decodeCWX1Header(bytes: Uint8Array | ArrayBuffer): CWX1Header {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (u8.byteLength < CWX1_HEADER_BYTES) {
+    throw new RangeError(
+      `CWX1 buffer too short: ${u8.byteLength} bytes (minimum ${CWX1_HEADER_BYTES})`,
+    );
+  }
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+
+  if (
+    view.getUint8(0) !== MAGIC_BYTES[0] ||
+    view.getUint8(1) !== MAGIC_BYTES[1] ||
+    view.getUint8(2) !== MAGIC_BYTES[2] ||
+    view.getUint8(3) !== MAGIC_BYTES[3]
+  ) {
+    throw new Error("Invalid CWX1 magic header");
+  }
+
+  const version = view.getUint16(4, true);
+  if (version !== CWX1_VERSION) {
+    throw new Error(`Unsupported CWX1 version: ${version}`);
+  }
+
+  const flags = view.getUint16(6, true);
+  const width = view.getUint16(8, true);
+  const height = view.getUint16(10, true);
+  const forecastHour = view.getUint16(12, true);
+  const varCount = view.getUint16(14, true);
+  const validEpochSec = view.getBigInt64(16, true);
+
+  return {
+    magic: CWX1_MAGIC,
+    version,
+    flags,
+    width,
+    height,
+    forecastHour,
+    varCount,
+    validEpochSec,
+  };
+}
+
+export function decodeCWX1(
+  bytes: Uint8Array | ArrayBuffer,
+  variables: readonly VariableSpec[] = STANDARD_VARIABLES,
+): DecodedWeatherFrame {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const header = decodeCWX1Header(u8);
+
+  if (header.varCount !== variables.length) {
+    throw new Error(
+      `CWX1 varCount mismatch: header has ${header.varCount}, expected ${variables.length}`,
+    );
+  }
+
+  const expectedLen = expectedCWX1ByteLength(header.width, header.height, header.varCount);
+  if (u8.byteLength !== expectedLen) {
+    throw new RangeError(
+      `CWX1 byte length mismatch: got ${u8.byteLength}, expected ${expectedLen}`,
+    );
+  }
+
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const cellCount = header.width * header.height;
+  const checkMissing = (header.flags & CWX1_FLAG_MISSING_SENTINELS) !== 0;
+
+  const decoded: Float32Array[] = [];
+  let byteOffset = CWX1_HEADER_BYTES;
+
+  for (let p = 0; p < header.varCount; p++) {
+    const spec = variables[p]!;
+    const out = new Float32Array(cellCount);
+    const scale = spec.scale;
+    const missing = spec.missing;
+
+    if (spec.dtype === "int16") {
+      for (let i = 0; i < cellCount; i++) {
+        const raw = view.getInt16(byteOffset, true);
+        byteOffset += 2;
+        out[i] = checkMissing && raw === missing ? Number.NaN : raw * scale;
+      }
+    } else {
+      for (let i = 0; i < cellCount; i++) {
+        const raw = view.getUint16(byteOffset, true);
+        byteOffset += 2;
+        out[i] = checkMissing && raw === missing ? Number.NaN : raw * scale;
+      }
+    }
+
+    decoded.push(out);
+  }
+
+  return {
+    header,
+    prmsl: decoded[0]!,
+    u10: decoded[1]!,
+    v10: decoded[2]!,
+    apcp: decoded[3]!,
+  };
+}

@@ -1,0 +1,13 @@
+{
+  "name": "nz-weather-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bun x tsc --noEmit -p packages/core/tsconfig.json && bun x tsc --noEmit -p packages/packer/tsconfig.json",
+    "build:grib2-crop": "cargo build --release --manifest-path packages/packer/crates/grib2-crop/Cargo.toml",
+    "probe:gfs": "bun run packages/packer/src/probe.ts"
+  }
+}

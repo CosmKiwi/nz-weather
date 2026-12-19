@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.svelte-kit/
+.wrangler/
+target/
+out/
+*.grib2
+*.f32
+*.log
+.DS_Store
