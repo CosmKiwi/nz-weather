@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, Write};
 use std::process;
 
-use grib::Grib2SubmessageDecoder;
+use grib::{Grib2SubmessageDecoder, GridDefinitionTemplateValues};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -100,53 +100,45 @@ fn crop_nz_0p25(values: &[f32], ni: usize, nj: usize) -> Option<Vec<f32>> {
     Some(out)
 }
 
-/// Walk all GRIB2 messages & submessages in raw bytes, collecting every Section 4 slice
-/// in submessage order so multi-submessage `inspect` files read the right Section 4 per index.
-fn collect_all_section4_octets(raw: &[u8]) -> Vec<&[u8]> {
-    let mut result = Vec::new();
-    let mut off = 0usize;
-    while off + 16 <= raw.len() {
-        if &raw[off..off + 4] != b"GRIB" {
-            off += 1;
-            continue;
+/// Validates that a GRIB2 submessage matches the expected NOAA GFS 0.25° global
+/// Lat/Lon Template 3.0 grid (90°N -> -90°S, 0°E -> 359.75°E, 0.25° step, scanning mode 0).
+fn validate_gfs_0p25_grid(grid_def: &grib::GridDefinition) -> Result<(), String> {
+    let tmpl = GridDefinitionTemplateValues::try_from(grid_def)
+        .map_err(|e| format!("Failed to decode GridDefinitionTemplateValues: {e}"))?;
+    match tmpl {
+        GridDefinitionTemplateValues::Template0(def) => {
+            let scan = def.lat_lon.scanning_mode.0;
+            if scan != 0 {
+                return Err(format!(
+                    "Unexpected GRIB2 scanning mode: 0b{scan:08b} (expected 0b00000000)"
+                ));
+            }
+            if def.lat_lon.grid.first_point_lat != 90_000_000
+                || def.lat_lon.grid.first_point_lon != 0
+            {
+                return Err(format!(
+                    "Unexpected GRIB2 grid origin: lat={} lon={} microdeg (expected 90000000, 0)",
+                    def.lat_lon.grid.first_point_lat, def.lat_lon.grid.first_point_lon
+                ));
+            }
+            if def.lat_lon.i_direction_inc != 250_000 || def.lat_lon.j_direction_inc != 250_000 {
+                return Err(format!(
+                    "Unexpected GRIB2 grid step: di={} dj={} microdeg (expected 250000, 250000)",
+                    def.lat_lon.i_direction_inc, def.lat_lon.j_direction_inc
+                ));
+            }
+            Ok(())
         }
-        let msg_len = u64::from_be_bytes([
-            raw[off + 8],
-            raw[off + 9],
-            raw[off + 10],
-            raw[off + 11],
-            raw[off + 12],
-            raw[off + 13],
-            raw[off + 14],
-            raw[off + 15],
-        ]) as usize;
-        let msg_end = off.saturating_add(msg_len).min(raw.len());
-        let mut sec_off = off + 16;
-        while sec_off + 5 <= msg_end {
-            if &raw[sec_off..sec_off + 4] == b"7777" {
-                break;
-            }
-            let sec_len = u32::from_be_bytes([
-                raw[sec_off],
-                raw[sec_off + 1],
-                raw[sec_off + 2],
-                raw[sec_off + 3],
-            ]) as usize;
-            let sec_num = raw[sec_off + 4];
-            if sec_len < 5 || sec_off + sec_len > msg_end {
-                break;
-            }
-            if sec_num == 4 {
-                result.push(&raw[sec_off..sec_off + sec_len]);
-            }
-            sec_off += sec_len;
-        }
-        off = if msg_end > off { msg_end } else { off + 16 };
+        other => Err(format!(
+            "Unsupported GRIB2 grid template (expected Template0 Lat/Lon): {other:?}"
+        )),
     }
-    result
 }
 
-fn parse_template_4_8(sec4_octets: &[u8]) -> (
+/// Parses GRIB2 Product Definition Template 4.8 statistical time-interval fields
+/// directly from `submsg.prod_def().iter()` (Section 4 payload starting at 1-based WMO octet 6,
+/// so 1-based WMO octet `k` is at 0-based index `k - 6`).
+fn parse_template_4_8_payload(sec4_payload: &[u8]) -> (
     Option<u16>,
     Option<u8>,
     Option<u8>,
@@ -158,32 +150,32 @@ fn parse_template_4_8(sec4_octets: &[u8]) -> (
     Option<u8>,
     Option<u32>,
 ) {
-    // GRIB2 Section 4 (1-based WMO octets; 0-based index = octet - 1):
-    // Octets 35-36 (idx 34..36): year of end of overall time interval
-    // Octet 37 (idx 36): month, 38 (37): day, 39 (38): hour, 40 (39): minute, 41 (40): second
-    // Octet 42 (idx 41): n (number of time range specifications)
-    // Octets 43-46 (idx 42..46): total number of data values missing
-    // Octet 47 (idx 46): statistical process type (Code Table 4.10; 1 = Accumulation)
-    // Octet 48 (idx 47): type of time increment
-    // Octet 49 (idx 48): indicator of unit of time for time range (Code Table 4.4; 1 = Hour)
-    // Octets 50-53 (idx 49..53): length of time range in above units
-    if sec4_octets.len() < 53 {
+    // 1-based WMO octets -> 0-based index = octet - 6:
+    // Octets 35-36 (idx 29..31): year of end of overall time interval
+    // Octet 37 (idx 31): month, 38 (32): day, 39 (33): hour, 40 (34): minute, 41 (35): second
+    // Octet 42 (idx 36): n (number of time range specifications)
+    // Octets 43-46 (idx 37..41): total number of data values missing
+    // Octet 47 (idx 41): statistical process type (Code Table 4.10; 1 = Accumulation)
+    // Octet 48 (idx 42): type of time increment
+    // Octet 49 (idx 43): indicator of unit of time for time range (Code Table 4.4; 1 = Hour)
+    // Octets 50-53 (idx 44..48): length of time range in above units
+    if sec4_payload.len() < 48 {
         return (None, None, None, None, None, None, None, None, None, None);
     }
-    let year = u16::from_be_bytes([sec4_octets[34], sec4_octets[35]]);
-    let month = sec4_octets[36];
-    let day = sec4_octets[37];
-    let hour = sec4_octets[38];
-    let minute = sec4_octets[39];
-    let second = sec4_octets[40];
-    let num_ranges = sec4_octets[41];
-    let stat_proc = sec4_octets[46];
-    let time_unit = sec4_octets[48];
+    let year = u16::from_be_bytes([sec4_payload[29], sec4_payload[30]]);
+    let month = sec4_payload[31];
+    let day = sec4_payload[32];
+    let hour = sec4_payload[33];
+    let minute = sec4_payload[34];
+    let second = sec4_payload[35];
+    let num_ranges = sec4_payload[36];
+    let stat_proc = sec4_payload[41];
+    let time_unit = sec4_payload[43];
     let time_len = u32::from_be_bytes([
-        sec4_octets[49],
-        sec4_octets[50],
-        sec4_octets[51],
-        sec4_octets[52],
+        sec4_payload[44],
+        sec4_payload[45],
+        sec4_payload[46],
+        sec4_payload[47],
     ]);
     (
         Some(year),
@@ -200,8 +192,6 @@ fn parse_template_4_8(sec4_octets: &[u8]) -> (
 }
 
 fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    let raw_bytes = fs::read(path)?;
-    let section4_list = collect_all_section4_octets(&raw_bytes);
     let f = File::open(path)?;
     let reader = BufReader::new(f);
     let grib2 = grib::from_reader(reader)?;
@@ -218,6 +208,10 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
         let grid_template = submsg.grid_def().grid_tmpl_num();
         let prod_template = prod_def.prod_tmpl_num();
         let repr_template = submsg.repr_def().repr_tmpl_num();
+
+        if crop_out.is_some() {
+            validate_gfs_0p25_grid(submsg.grid_def())?;
+        }
 
         let temporal_info = submsg.temporal_raw_info();
         let forecast_time_raw = temporal_info.forecast_time_diff.map(|ft| format!("{ft:?}"));
@@ -239,11 +233,8 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
             stat_time_range_unit,
             stat_time_range_length,
         ) = if prod_template == 8 {
-            if let Some(sec4_octets) = section4_list.get(idx).copied() {
-                parse_template_4_8(sec4_octets)
-            } else {
-                (None, None, None, None, None, None, None, None, None, None)
-            }
+            let sec4_payload: Vec<u8> = prod_def.iter().copied().collect();
+            parse_template_4_8_payload(&sec4_payload)
         } else {
             (None, None, None, None, None, None, None, None, None, None)
         };
@@ -343,32 +334,19 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn make_synthetic_grib2_message(stat_range_hours: u32, end_hour: u8) -> Vec<u8> {
-        // Minimal valid GRIB2 section framing:
-        // Sec 0 (16 bytes): "GRIB", reserved(2), discipline(1), edition(1)=2, total_len(8)
-        // Sec 4 (53 bytes): len(4)=53, num(1)=4, payload with Template 4.8 time range
-        // Sec 8 (4 bytes): "7777"
-        let mut sec4 = vec![0u8; 53];
-        sec4[0..4].copy_from_slice(&(53u32).to_be_bytes());
-        sec4[4] = 4;
-        sec4[7..9].copy_from_slice(&(8u16).to_be_bytes()); // Template 4.8
-        sec4[34..36].copy_from_slice(&(2026u16).to_be_bytes()); // year
-        sec4[36] = 12; // month
-        sec4[37] = 19; // day
-        sec4[38] = end_hour;
-        sec4[41] = 1; // n time ranges
-        sec4[46] = 1; // Accumulation
-        sec4[48] = 1; // Hour
-        sec4[49..53].copy_from_slice(&stat_range_hours.to_be_bytes());
-
-        let total_len = (16 + sec4.len() + 4) as u64;
-        let mut msg = Vec::with_capacity(total_len as usize);
-        msg.extend_from_slice(b"GRIB");
-        msg.extend_from_slice(&[0, 0, 0, 2]);
-        msg.extend_from_slice(&total_len.to_be_bytes());
-        msg.extend_from_slice(&sec4);
-        msg.extend_from_slice(b"7777");
-        msg
+    fn make_template_4_8_payload(stat_range_hours: u32, end_hour: u8) -> Vec<u8> {
+        // Section 4 payload starting at 1-based WMO octet 6 (index = octet - 6)
+        let mut payload = vec![0u8; 48];
+        payload[2..4].copy_from_slice(&(8u16).to_be_bytes()); // Octets 8-9: Template 4.8
+        payload[29..31].copy_from_slice(&(2026u16).to_be_bytes()); // Octets 35-36: year
+        payload[31] = 12; // Octet 37: month
+        payload[32] = 19; // Octet 38: day
+        payload[33] = end_hour; // Octet 39: hour
+        payload[36] = 1; // Octet 42: n time ranges
+        payload[41] = 1; // Octet 47: Accumulation
+        payload[43] = 1; // Octet 49: Hour
+        payload[44..48].copy_from_slice(&stat_range_hours.to_be_bytes()); // Octets 50-53: range len
+        payload
     }
 
     #[test]
@@ -410,19 +388,23 @@ mod tests {
     }
 
     #[test]
-    fn collect_all_section4_octets_reads_each_submessage_independently() {
-        let mut combined = make_synthetic_grib2_message(3, 9); // submsg 0: 3-hr interval ending 09Z
-        combined.extend_from_slice(&make_synthetic_grib2_message(6, 12)); // submsg 1: 6-hr interval ending 12Z
+    fn parse_template_4_8_payload_decodes_wmo_octet_offsets() {
+        let p3 = make_template_4_8_payload(3, 9);
+        let p6 = make_template_4_8_payload(6, 12);
 
-        let sec4s = collect_all_section4_octets(&combined);
-        assert_eq!(sec4s.len(), 2);
+        let parsed3 = parse_template_4_8_payload(&p3);
+        let parsed6 = parse_template_4_8_payload(&p6);
 
-        let parsed0 = parse_template_4_8(sec4s[0]);
-        let parsed1 = parse_template_4_8(sec4s[1]);
+        assert_eq!(parsed3.0, Some(2026));
+        assert_eq!(parsed3.3, Some(9)); // end_hour = 9
+        assert_eq!(parsed3.7, Some(1)); // stat_process_type = Accumulation
+        assert_eq!(parsed3.8, Some(1)); // unit = Hour
+        assert_eq!(parsed3.9, Some(3)); // stat_time_range_length = 3h
 
-        assert_eq!(parsed0.3, Some(9)); // end_hour = 9
-        assert_eq!(parsed0.9, Some(3)); // stat_time_range_length = 3h
-        assert_eq!(parsed1.3, Some(12)); // end_hour = 12
-        assert_eq!(parsed1.9, Some(6)); // stat_time_range_length = 6h
+        assert_eq!(parsed6.3, Some(12)); // end_hour = 12
+        assert_eq!(parsed6.9, Some(6)); // stat_time_range_length = 6h
+
+        // Short payload returns all None safely
+        assert_eq!(parse_template_4_8_payload(&[0u8; 10]).9, None);
     }
 }

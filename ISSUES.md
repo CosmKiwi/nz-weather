@@ -118,3 +118,15 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
 - [x] **TEST-7: Mocked GFS cycle discovery across UTC midnight**
   - **Files:** `packages/packer/test/fetch.test.ts`
   - **Resolution:** Verified `findLatestAvailableGfsCycle()` walks backwards across UTC midnight (`00Z -> 18Z` previous day) and throws cleanly after 8 missed cycles.
+
+---
+
+## Step 4 — Upstream `grib` (`0.21.1`) Source Audit
+
+- [x] **GRIB-1: Replace manual Section 4 scanning with `submsg.prod_def().iter()`**
+  - **Files:** `packages/packer/crates/grib2-crop/src/main.rs`
+  - **Resolution:** Deleted `collect_all_section4_octets()` and the double `fs::read()` pass; read Template 4.8 time-interval fields directly from `submsg.prod_def().iter()` (`k - 6` WMO octet offsets), verified via unit test and live NOAA `f006_apcp_0.grib2` smoke test.
+
+- [x] **GRIB-2: Validate GFS 0.25° grid geometry & scanning mode via `GridDefinitionTemplateValues::Template0`**
+  - **Files:** `packages/packer/crates/grib2-crop/src/main.rs`
+  - **Resolution:** Added `validate_gfs_0p25_grid()` checking `scanning_mode == 0`, origin `(90_000_000, 0)` microdegrees, and step `(250_000, 250_000)` microdegrees before cropping. Retained `wasm-default` features for future ECMWF/ICON compatibility.
