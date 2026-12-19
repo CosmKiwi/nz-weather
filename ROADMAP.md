@@ -14,7 +14,7 @@
 
 ## `v0.2.x` — Distribution, Speed & Trans-Tasman Expansion (Next)
 
-- [ ] **npm Packaging (`PRE-PUB-1`):** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE"]`) matching `bun-polars` and `anz-address`.
+- [ ] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE"]`) and add `THIRD_PARTY_NOTICES.md` matching `bun-polars` and `anz-address`.
 - [ ] **In-Memory `grib2-crop --batch` Mode:** Use `grib::from_bytes()` over stdin/stdout to eliminate ~320 per-run process spawns and temp `.grib2` disk I/O in `packages/packer`.
 - [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
 - [ ] **Automated Worker & PWA Deploy Workflow:** Deploy `packages/worker` (Wrangler) and `packages/app` (Cloudflare Pages / Workers Assets) on release tags.
@@ -27,4 +27,5 @@
 - [ ] **Multi-Model Ingestion (ECMWF Open Data / ICON):** Leverage `grib`'s already-enabled `wasm-default` (`rust-aec` CCSDS + `hayro-jpeg2000`) to ingest ECMWF IFS 0.25° alongside NOAA GFS.
 - [ ] **Sub-10-Second Per-Hour Ingest:** AWS Lambda in `us-east-1` subscribed to NOAA's public GFS SNS topic (`NewGFSObject`) publishing each forecast hour incrementally within 2–5 seconds of arrival.
 - [ ] **TLA & River Catchment Spatial Intelligence (`@cosmkiwi/bun-polars`):** Pre-compiled sparse grid-to-TLA and REC2 river-catchment weight tables + `.graph.bin` upstream basin rainfall load watch (paired with observed regional council gauge telemetry).
+- [ ] **Optional Renewable-Energy Planes:** Hub-height 80 m / 100 m wind (`UGRD`/`VGRD`) + solar irradiance (`DSWRF`/`TCDC`) published as a separate optional plane or Parquet stream, keeping the core 4-variable synoptic `CWX1` frame compact.
 - [ ] **`v1.0.0` Format Freeze:** Freeze `CWX1` v1.0 binary layout and `manifest.json` v1.0 schema with long-term backwards compatibility guarantees.
