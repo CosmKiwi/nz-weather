@@ -18,7 +18,7 @@
 - [ ] **In-Memory `grib2-crop --batch` Mode:** Use `grib::from_bytes()` over stdin/stdout to eliminate ~320 per-run process spawns and temp `.grib2` disk I/O in `packages/packer`.
 - [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
 - [ ] **Automated Worker & PWA Deploy Workflow:** Deploy `packages/worker` (Wrangler) and `packages/app` (Cloudflare Pages / Workers Assets) on release tags.
-- [ ] **Higher-Resolution Coastline:** Bundle a simplified Natural Earth / LINZ coastline (~10–15 KB) with full NZ/Tasman detail.
+- [ ] **Higher-Resolution Coastline:** Offline pre-compile a simplified Natural Earth / LINZ NZ+Tasman coastline (~10–15 KB) using `@cosmkiwi/bun-polars` `df.simplify(..., { algorithm: "vw", preserveTopology: true })` + `df.geometryBounds()` (filtering sub-pixel islets and normalizing Chatham Islands longitudes `lon < 0 ? lon + 360 : lon`).
 
 ---
 
