@@ -9,8 +9,10 @@ import init, {
 } from "@cosmkiwi/edge-spatial-wasm/web";
 import {
   decodeCWX1,
+  windFromUV,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
+import type { PointTimelineSample } from "../time/spells.ts";
 import { FrameStore } from "./rain-cache.ts";
 import type {
   IsolinePayload,
@@ -138,6 +140,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const decoded = decodeCWX1(msg.buffer, manifest.variables);
       store.insertFrame(msg.hour, decoded);
       post({ type: "frameLoaded", hour: msg.hour });
+      return;
+    }
+
+    if (msg.type === "sampleTimeline") {
+      if (!manifest) throw new Error("Worker not initialized");
+      const { width, height, lonMin, latMin, dx, dy } = manifest.grid;
+      const { lon, lat } = msg.pin;
+      const samples: PointTimelineSample[] = [];
+      for (const h of store.sortedHours) {
+        const f = store.frames.get(h);
+        if (!f) continue;
+        const rain3HrMm = sampleGridBilinear(f.apcp, width, height, lonMin, latMin, dx, dy, lon, lat);
+        const u = sampleGridBilinear(f.u10, width, height, lonMin, latMin, dx, dy, lon, lat);
+        const v = sampleGridBilinear(f.v10, width, height, lonMin, latMin, dx, dy, lon, lat);
+        const windKnots =
+          Number.isFinite(u) && Number.isFinite(v) ? windFromUV(u, v).speedKnots : Number.NaN;
+        samples.push({ hour: h, rain3HrMm, windKnots });
+      }
+      post({ type: "timelineSampled", samples });
       return;
     }
 

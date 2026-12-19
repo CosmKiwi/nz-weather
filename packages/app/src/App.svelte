@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
   import { windFromUV, type WeatherManifest } from "@cosmkiwi/nz-weather";
+  import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
   import type { MapProjection } from "./map/projection.ts";
@@ -12,6 +13,7 @@
     utcMsToNzParts,
     type ForecastWindow,
   } from "./time/parse-forecast-time.ts";
+  import type { PointTimelineSample } from "./time/spells.ts";
   import type {
     IsolinePayload,
     PinSample,
@@ -46,6 +48,7 @@
     label: "Wellington",
   });
   let pinSample = $state<PinSample | null>(null);
+  let timelineSamples = $state<readonly PointTimelineSample[]>([]);
 
   let isolines = $state<IsolinePayload | null>(null);
   let rainBands = $state<RainBandPayload | null>(null);
@@ -242,6 +245,14 @@
     return dirs[Math.round(deg / 22.5) % 16]!;
   }
 
+  function requestTimelineSample() {
+    if (!worker || !manifest || !pin || loadedHours.length < 2) return;
+    worker.postMessage({
+      type: "sampleTimeline",
+      pin: { lon: pin.lon, lat: pin.lat },
+    } satisfies WorkerRequest);
+  }
+
   function requestCompute() {
     if (!worker || !manifest || loadedHours.length === 0) return;
     if (workerBusy) {
@@ -294,6 +305,7 @@
     const displayLon = lon > 180 ? `${(360 - lon).toFixed(2)}°W` : `${lon.toFixed(2)}°E`;
     pin = { lon, lat, label: `${Math.abs(lat).toFixed(2)}°S, ${displayLon}` };
     requestCompute();
+    requestTimelineSample();
   }
 
   function handleAddressSelect(addr: ResolvedAddress) {
@@ -304,6 +316,7 @@
       label: addr.fullAddress.split(",")[0] ?? addr.fullAddress,
     };
     requestCompute();
+    requestTimelineSample();
   }
 
   function tickPlay(ts: number) {
@@ -457,7 +470,9 @@
         };
 
         await fetchBatch(wave1, 4);
+        requestTimelineSample();
         await fetchBatch(wave2, 4);
+        requestTimelineSample();
       };
 
       worker = new Worker(new URL("./worker/spatial.worker.ts", import.meta.url), {
@@ -476,6 +491,11 @@
           if (loadedHours.length === 1 || msg.hour === 6) {
             requestCompute();
           }
+          if (manifest && loadedHours.length === manifest.frames.length) {
+            requestTimelineSample();
+          }
+        } else if (msg.type === "timelineSampled") {
+          timelineSamples = msg.samples;
         } else if (msg.type === "computed") {
           workerBusy = false;
           isolines = msg.isolines;
@@ -658,48 +678,61 @@
         {playing ? "Pause" : "Play"}
       </button>
       <div class="scrubber-wrap">
-        <div class="tick-track" aria-hidden="true">
-          {#each scrubberTicks as tick}
-            {#if tick.kind === "midnight"}
-              <button
-                type="button"
-                class="tick midnight"
-                class:snapped={snappedTick?.hour === tick.hour}
-                style:left="{tick.pct}%"
-                onclick={() => handleTimeJump(tick.hour)}
-                title="{tick.label} 00:00 NZ"
-              >
-                <span class="tick-lbl">{tick.label}</span>
-              </button>
-            {:else if tick.kind === "now"}
-              <span
-                class="tick now-tick"
-                class:snapped={snappedTick?.hour === tick.hour}
-                style:left="{tick.pct}%"
-                title="Now"
-              ></span>
-            {/if}
-          {/each}
-        </div>
-        <input
-          class="scrubber"
-          class:is-snapped={snappedTick !== null}
-          type="range"
-          min={minHour}
-          max={maxHour}
-          step="0.1"
-          value={hourFloat}
-          oninput={handleScrubberInput}
-          onpointerup={() => {
-            snappedTick = null;
-            lastScrubTs = 0;
-          }}
-        />
-        {#if snappedTick}
-          <div class="snap-hint" style:left="{snappedTick.pct}%">
-            {snappedTick.kind === "midnight" ? `${snappedTick.label} 00:00` : snappedTick.label}
-          </div>
+        {#if manifest && pin && timelineSamples.length >= 2}
+          <SpellBar
+            pinLabel={pin.label}
+            samples={timelineSamples}
+            issuedAtMs={Date.parse(manifest.issuedAt)}
+            {minHour}
+            {maxHour}
+            {hourFloat}
+            onJump={handleTimeJump}
+          />
         {/if}
+        <div class="slider-row">
+          <div class="tick-track" aria-hidden="true">
+            {#each scrubberTicks as tick}
+              {#if tick.kind === "midnight"}
+                <button
+                  type="button"
+                  class="tick midnight"
+                  class:snapped={snappedTick?.hour === tick.hour}
+                  style:left="{tick.pct}%"
+                  onclick={() => handleTimeJump(tick.hour)}
+                  title="{tick.label} 00:00 NZ"
+                >
+                  <span class="tick-lbl">{tick.label}</span>
+                </button>
+              {:else if tick.kind === "now"}
+                <span
+                  class="tick now-tick"
+                  class:snapped={snappedTick?.hour === tick.hour}
+                  style:left="{tick.pct}%"
+                  title="Now"
+                ></span>
+              {/if}
+            {/each}
+          </div>
+          <input
+            class="scrubber"
+            class:is-snapped={snappedTick !== null}
+            type="range"
+            min={minHour}
+            max={maxHour}
+            step="0.1"
+            value={hourFloat}
+            oninput={handleScrubberInput}
+            onpointerup={() => {
+              snappedTick = null;
+              lastScrubTs = 0;
+            }}
+          />
+          {#if snappedTick}
+            <div class="snap-hint" style:left="{snappedTick.pct}%">
+              {snappedTick.kind === "midnight" ? `${snappedTick.label} 00:00` : snappedTick.label}
+            </div>
+          {/if}
+        </div>
       </div>
       {#if isStreaming}
         <span class="stream-badge">{loadedHours.length}/{totalExpectedFrames}</span>
@@ -1146,6 +1179,13 @@
   .scrubber-wrap {
     position: relative;
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .slider-row {
+    position: relative;
     display: flex;
     flex-direction: column;
     justify-content: center;

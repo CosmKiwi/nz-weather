@@ -1,0 +1,200 @@
+import { formatNzTime } from "./parse-forecast-time.ts";
+
+export interface PointTimelineSample {
+  readonly hour: number;
+  readonly rain3HrMm: number;
+  readonly windKnots: number;
+}
+
+export type RainIntensity = "fine" | "light" | "moderate" | "heavy";
+export type WindBand = "calm" | "breezy" | "strong" | "gale";
+
+export interface RainSpellSegment {
+  readonly kind: "fine" | "wet";
+  readonly intensity: RainIntensity;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly durationHours: number;
+  readonly leftPct: number;
+  readonly widthPct: number;
+  readonly totalMm: number;
+  readonly maxWindKnots: number;
+  readonly label: string;
+  readonly tooltip: string;
+}
+
+export interface WindSpellSegment {
+  readonly band: WindBand;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly durationHours: number;
+  readonly leftPct: number;
+  readonly widthPct: number;
+  readonly maxWindKnots: number;
+  readonly tooltip: string;
+}
+
+export const WET_THRESHOLD_MM_3HR = 0.5;
+
+export function classifyRainIntensity(rain3HrMm: number): RainIntensity {
+  if (!Number.isFinite(rain3HrMm) || rain3HrMm < WET_THRESHOLD_MM_3HR) return "fine";
+  if (rain3HrMm < 2.0) return "light";
+  if (rain3HrMm < 10.0) return "moderate";
+  return "heavy";
+}
+
+export function classifyWindBand(windKnots: number): WindBand {
+  if (!Number.isFinite(windKnots) || windKnots < 10) return "calm";
+  if (windKnots < 20) return "breezy";
+  if (windKnots < 30) return "strong";
+  return "gale";
+}
+
+export function formatDurationCompact(hours: number): string {
+  const rounded = Math.round(hours);
+  if (rounded >= 48) {
+    const days = rounded / 24;
+    return Number.isInteger(days) ? `${days}d` : `${days.toFixed(1)}d`;
+  }
+  return `${rounded}h`;
+}
+
+function intensityRank(i: RainIntensity): number {
+  return i === "fine" ? 0 : i === "light" ? 1 : i === "moderate" ? 2 : 3;
+}
+
+function windBandLabel(b: WindBand): string {
+  return b === "calm" ? "Calm (<10 kt)" : b === "breezy" ? "Breezy (10–20 kt)" : b === "strong" ? "Strong (20–30 kt)" : "Gale (30+ kt)";
+}
+
+/**
+ * Groups sorted 3-hourly point samples into contiguous Fine (< 0.5 mm/3h) and
+ * Wet (>= 0.5 mm/3h) spells aligned to `[minHour, maxHour]` percentage coordinates.
+ */
+export function buildRainSpells(
+  samples: readonly PointTimelineSample[],
+  issuedAtMs: number,
+  minHour: number,
+  maxHour: number,
+): RainSpellSegment[] {
+  if (samples.length < 2 || maxHour <= minHour) return [];
+  const span = maxHour - minHour;
+  const segments: RainSpellSegment[] = [];
+
+  let i = 0;
+  while (i < samples.length - 1) {
+    // Each interval [samples[i].hour, samples[i+1].hour] represents the 3-hr bucket ending at samples[i+1]
+    const firstNext = samples[i + 1]!;
+    const firstIntensity = classifyRainIntensity(firstNext.rain3HrMm);
+    const kind: "fine" | "wet" = firstIntensity === "fine" ? "fine" : "wet";
+
+    const startHour = samples[i]!.hour;
+    let endHour = firstNext.hour;
+    let peakIntensity: RainIntensity = firstIntensity;
+    let totalMm = Number.isFinite(firstNext.rain3HrMm) ? firstNext.rain3HrMm : 0;
+    let maxWind = Number.isFinite(firstNext.windKnots) ? firstNext.windKnots : 0;
+
+    let j = i + 1;
+    while (j < samples.length - 1) {
+      const next = samples[j + 1]!;
+      const nextIntensity = classifyRainIntensity(next.rain3HrMm);
+      const nextKind: "fine" | "wet" = nextIntensity === "fine" ? "fine" : "wet";
+      if (nextKind !== kind) break;
+      endHour = next.hour;
+      if (intensityRank(nextIntensity) > intensityRank(peakIntensity)) {
+        peakIntensity = nextIntensity;
+      }
+      if (Number.isFinite(next.rain3HrMm)) totalMm += next.rain3HrMm;
+      if (Number.isFinite(next.windKnots) && next.windKnots > maxWind) maxWind = next.windKnots;
+      j++;
+    }
+
+    const durationHours = endHour - startHour;
+    const leftPct = Math.max(0, ((startHour - minHour) / span) * 100);
+    const rightPct = Math.min(100, ((endHour - minHour) / span) * 100);
+    const widthPct = Math.max(0, rightPct - leftPct);
+
+    const durStr = formatDurationCompact(durationHours);
+    const label = kind === "fine" ? `Fine ${durStr}` : `Wet ${durStr}`;
+    const startStr = formatNzTime(issuedAtMs + startHour * 3600_000);
+    const endStr = formatNzTime(issuedAtMs + endHour * 3600_000);
+    const tooltip =
+      kind === "fine"
+        ? `Fine spell (${durStr}): ${startStr} → ${endStr} · max wind ${Math.round(maxWind)} kt`
+        : `Wet spell (${durStr}, ${peakIntensity}): ${startStr} → ${endStr} · ${totalMm.toFixed(1)} mm total · max wind ${Math.round(maxWind)} kt`;
+
+    segments.push({
+      kind,
+      intensity: peakIntensity,
+      startHour,
+      endHour,
+      durationHours,
+      leftPct,
+      widthPct,
+      totalMm,
+      maxWindKnots: maxWind,
+      label,
+      tooltip,
+    });
+
+    i = j;
+  }
+
+  return segments;
+}
+
+/**
+ * Groups sorted 3-hourly point samples into contiguous wind-strength bands
+ * (Calm / Breezy / Strong / Gale) aligned to `[minHour, maxHour]`.
+ */
+export function buildWindSpells(
+  samples: readonly PointTimelineSample[],
+  issuedAtMs: number,
+  minHour: number,
+  maxHour: number,
+): WindSpellSegment[] {
+  if (samples.length < 2 || maxHour <= minHour) return [];
+  const span = maxHour - minHour;
+  const segments: WindSpellSegment[] = [];
+
+  let i = 0;
+  while (i < samples.length - 1) {
+    const firstNext = samples[i + 1]!;
+    const band = classifyWindBand(firstNext.windKnots);
+    const startHour = samples[i]!.hour;
+    let endHour = firstNext.hour;
+    let maxWind = Number.isFinite(firstNext.windKnots) ? firstNext.windKnots : 0;
+
+    let j = i + 1;
+    while (j < samples.length - 1) {
+      const next = samples[j + 1]!;
+      if (classifyWindBand(next.windKnots) !== band) break;
+      endHour = next.hour;
+      if (Number.isFinite(next.windKnots) && next.windKnots > maxWind) maxWind = next.windKnots;
+      j++;
+    }
+
+    const durationHours = endHour - startHour;
+    const leftPct = Math.max(0, ((startHour - minHour) / span) * 100);
+    const rightPct = Math.min(100, ((endHour - minHour) / span) * 100);
+    const widthPct = Math.max(0, rightPct - leftPct);
+    const durStr = formatDurationCompact(durationHours);
+    const startStr = formatNzTime(issuedAtMs + startHour * 3600_000);
+    const endStr = formatNzTime(issuedAtMs + endHour * 3600_000);
+
+    segments.push({
+      band,
+      startHour,
+      endHour,
+      durationHours,
+      leftPct,
+      widthPct,
+      maxWindKnots: maxWind,
+      tooltip: `${windBandLabel(band)} for ${durStr}: ${startStr} → ${endStr} (peak ${Math.round(maxWind)} kt)`,
+    });
+
+    i = j;
+  }
+
+  return segments;
+}

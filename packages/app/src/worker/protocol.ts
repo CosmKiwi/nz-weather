@@ -1,4 +1,5 @@
 import type { WeatherManifest } from "@cosmkiwi/nz-weather";
+import type { PointTimelineSample } from "../time/spells.ts";
 
 export interface PinCoord {
   readonly lon: number;
@@ -52,6 +53,7 @@ export interface WorkerTelemetry {
 export type WorkerRequest =
   | { readonly type: "init"; readonly manifest: WeatherManifest }
   | { readonly type: "loadFrame"; readonly hour: number; readonly buffer: ArrayBuffer }
+  | { readonly type: "sampleTimeline"; readonly pin: PinCoord }
   | {
       readonly type: "compute";
       readonly requestId: number;
@@ -66,6 +68,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { readonly type: "ready"; readonly spatialCoreVersion: string }
   | { readonly type: "frameLoaded"; readonly hour: number }
+  | { readonly type: "timelineSampled"; readonly samples: readonly PointTimelineSample[] }
   | {
       readonly type: "computed";
       readonly requestId: number;
