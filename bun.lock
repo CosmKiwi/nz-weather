@@ -1,0 +1,30 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "nz-weather-monorepo",
+    },
+    "packages/core": {
+      "name": "@cosmkiwi/nz-weather",
+      "version": "0.1.0",
+      "dependencies": {
+        "@cosmkiwi/edge-spatial-wasm": "^0.2.7",
+      },
+    },
+    "packages/packer": {
+      "name": "@cosmkiwi/nz-weather-pack",
+      "version": "0.1.0",
+      "dependencies": {
+        "@cosmkiwi/nz-weather": "workspace:*",
+      },
+    },
+  },
+  "packages": {
+    "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.2.7", "", {}, "sha512-t0xsy0GGcT+bYdD8U3Jdb8U9tIFrbVWVo4agQ9uHZ93pURCy086dPlJsu9aa2EtO+AiSjIBP3vaDN93h4ZdU0Q=="],
+
+    "@cosmkiwi/nz-weather": ["@cosmkiwi/nz-weather@workspace:packages/core"],
+
+    "@cosmkiwi/nz-weather-pack": ["@cosmkiwi/nz-weather-pack@workspace:packages/packer"],
+  }
+}

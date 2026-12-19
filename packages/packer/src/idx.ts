@@ -75,3 +75,28 @@ export function selectWeatherTargets(entries: readonly IdxEntry[]): TargetVarSel
 
   return { prmsl, u10, v10, apcpAll };
 }
+
+/**
+ * Picks the 3-hr or 6-hr resetting APCP bucket from NOAA's `.idx` entries
+ * (excluding the 0-N run-total accumulation record).
+ */
+export function selectShortIntervalApcp(
+  apcpAll: readonly IdxEntry[],
+  forecastHour: number,
+): IdxEntry | undefined {
+  if (forecastHour === 0 || apcpAll.length === 0) return undefined;
+  let best: { entry: IdxEntry; span: number } | undefined;
+  for (const entry of apcpAll) {
+    const m = entry.forecastInfo.match(/(\d+)-(\d+)\s+hour\s+acc/i);
+    if (!m) continue;
+    const start = Number.parseInt(m[1]!, 10);
+    const end = Number.parseInt(m[2]!, 10);
+    const span = end - start;
+    if (end === forecastHour && (span === 3 || span === 6)) {
+      if (!best || span < best.span) {
+        best = { entry, span };
+      }
+    }
+  }
+  return best?.entry ?? apcpAll[0];
+}

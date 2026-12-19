@@ -9,5 +9,8 @@
   },
   "scripts": {
     "test": "bun test"
+  },
+  "dependencies": {
+    "@cosmkiwi/edge-spatial-wasm": "^0.2.7"
   }
 }
