@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver version to release (e.g. 0.1.0)"
+        required: true
+      dry_run:
+        description: "Dry run (skip Cloudflare Worker deploy & npm publish)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/packer/crates/grib2-crop
+
+      - name: Resolve release version (Tag-as-Source-of-Truth)
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${{ github.event.inputs.version }}"
+            DRY_RUN="${{ github.event.inputs.dry_run }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+            DRY_RUN="false"
+          fi
+          VER="${VER#v}"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v$VER (dry_run=$DRY_RUN)"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Stamp version across workspace and regenerate llms.txt
+        run: bun scripts/bump-version.ts "${{ steps.ver.outputs.version }}"
+
+      - name: Run full verification suite (Bun tests, Rust tests, Typecheck, Build)
+        run: |
+          bun test
+          cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml
+          bun run typecheck
+
+      - name: Deploy Cloudflare Worker (when CLOUDFLARE_API_TOKEN is set and not dry_run)
+        if: steps.ver.outputs.dry_run != 'true' && env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx wrangler deploy --config packages/worker/wrangler.toml
+
+      # Once PRE-PUB-1 (packages/core dist/*.js + dist/*.d.ts) is complete, enable
+      # Node 24 OIDC Trusted Publishing here:
+      # - name: Publish @cosmkiwi/nz-weather to npm (OIDC Trusted Publishing)
+      #   if: steps.ver.outputs.dry_run != 'true'
+      #   working-directory: packages/core
+      #   run: npm publish --provenance --access public

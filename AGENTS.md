@@ -58,3 +58,34 @@ bun run typecheck                                                       # tsc (c
 bun run docs:ts                                                         # TypeDoc HTML docs -> docs-site/
 bun run docs:llms                                                       # Regenerate llms.txt, llms-full.txt & worker llms-text.ts
 ```
+
+---
+
+## Release & Post-Release Validation Runbook
+
+### Pre-Release
+1. Stamp the target version across all packages, `grib2-crop/Cargo.toml`, `PACKER_VERSION`, MCP `serverInfo.version`, and `llms.txt`:
+   ```bash
+   bun run bump <ver>
+   ```
+2. Run the full local verification suite:
+   ```bash
+   bun test && cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml && bun run typecheck && bun run docs:ts && bun run docs:llms
+   ```
+3. Commit and tag:
+   ```bash
+   git add -A && git commit -m "chore: release v<ver>"
+   git tag v<ver>
+   git push origin main --tags
+   ```
+
+### Post-Release Validation
+1. Confirm `.github/workflows/release.yml` and `.github/workflows/docs.yml` both succeeded on GitHub Actions.
+2. Smoke-check live Worker endpoints and GitHub Pages:
+   - `GET /health`
+   - `GET /llms.txt` (`text/markdown`, version matches `v<ver>`)
+   - `GET /data/manifest.json` (`runId`, `expiresAt`)
+   - `GET /api/point?lat=-41.29&lon=174.78&hour=6`
+   - `POST /mcp` (`tools/list`)
+   - `https://cosmkiwi.github.io/nz-weather/llms.txt`
+3. If `CWX1` codec, `grib2-crop`, or `@cosmkiwi/edge-spatial-wasm` changed, re-run `bun test packages/core/test/gate2-wasm.test.ts` against a fresh `bun run pack:run` and update any documented timing/size figures in `README.md` / `ROADMAP.md`.

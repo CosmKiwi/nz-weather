@@ -13,7 +13,8 @@
     "dev:app": "bun run --cwd packages/app dev",
     "build:app": "bun run --cwd packages/app build",
     "docs:ts": "bunx typedoc",
-    "docs:llms": "bun run scripts/generate-llms-docs.ts"
+    "docs:llms": "bun run scripts/generate-llms-docs.ts",
+    "bump": "bun scripts/bump-version.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
