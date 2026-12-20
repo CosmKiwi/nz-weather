@@ -130,3 +130,27 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
 - [x] **GRIB-2: Validate GFS 0.25° grid geometry & scanning mode via `GridDefinitionTemplateValues::Template0`**
   - **Files:** `packages/packer/crates/grib2-crop/src/main.rs`
   - **Resolution:** Added `validate_gfs_0p25_grid()` checking `scanning_mode == 0`, origin `(90_000_000, 0)` microdegrees, and step `(250_000, 250_000)` microdegrees before cropping. Retained `wasm-default` features for future ECMWF/ICON compatibility.
+
+---
+
+## Step 5 — Specification & `llms-full.txt` Review
+
+- [x] **SPEC-1: Fix Brotli vs. gzip inconsistency in `docs/wire-format.md` (`llms-full.txt`)**
+  - **Files:** `docs/wire-format.md`, `packages/core/llms.txt`, `packages/worker/src/llms-text.ts`
+  - **Resolution:** Aligned `docs/wire-format.md` HTTP header section, wire size estimate, and example `manifest.json` to `"gzip"` as the authoritative default (with `br` documented as a static-only alternative and `identity` for debugging) and regenerated `llms.txt` / `llms-full.txt`.
+
+- [x] **SPEC-2: Enforce `CWX1_FLAG_MISSING_SENTINELS` semantics in `encodeCWX1()`**
+  - **Files:** `packages/core/src/codec.ts`, `packages/core/test/codec.test.ts`
+  - **Resolution:** `encodeCWX1()` now rejects non-finite values when `CWX1_FLAG_MISSING_SENTINELS` is disabled (`flags: 0`), preventing missing values from silently decoding as `-3276.8` or `6553.5`.
+
+- [x] **SPEC-3: Strengthen `CWX1` header validation & region grid dimension assertion**
+  - **Files:** `packages/core/src/codec.ts`, `packages/worker/src/index.ts`, `packages/core/test/codec.test.ts`
+  - **Resolution:** Added validation in `encodeCWX1()` and `decodeCWX1Header()` rejecting zero dimensions, cell counts above `CWX1_MAX_CELLS`, non-zero reserved flag bits, and non-zero reserved header bytes `24..31`. Added `assertCWX1GridDimensions()` and wired it into `packages/worker` `/api/point` + `/mcp`.
+
+- [x] **SPEC-4: Preserve negative APCP delta diagnostics & document `combinePrecip6Hr()` incomplete-window contract**
+  - **Files:** `packages/packer/src/normalize.ts`, `packages/packer/test/normalize.test.ts`, `packages/core/src/precip.ts`
+  - **Resolution:** Added diagnostic reporting in `normalizeApcpTo3Hr()` when 6h−3h deltas drop below `-0.05 mm` (beyond float rounding) while still clamping output `>= 0`, and explicitly documented `combinePrecip6Hr()`'s `!prev3Hr` fallback behavior.
+
+- [x] **SPEC-5: Expose `requestedHour`, `interpolation`, and 3-hour snapping explicitly in Worker REST & MCP**
+  - **Files:** `packages/worker/src/index.ts`
+  - **Resolution:** Added `requestedHour` and `interpolation: "bilinear"` to `/api/point` and `nz_weather_point_forecast` responses and explicitly documented 3-hour frame snapping in the MCP tool description.

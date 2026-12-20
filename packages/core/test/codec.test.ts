@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  assertCWX1GridDimensions,
   CWX1_FLAG_MISSING_SENTINELS,
   CWX1_HEADER_BYTES,
   combinePrecip6Hr,
@@ -107,22 +108,70 @@ describe("CWX1 binary codec", () => {
     expect(decoded.apcp[0]).toBe(0);
     expect(decoded.apcp[1]).toBeCloseTo(6553.4, 1);
 
-    // flags: 0 disables sentinel -> NaN decoding (raw -32768 / 65535 decode numerically)
-    const noSentinels = encodeCWX1({
+    // flags: 0 rejects non-finite values at encode time so missing data can never silently corrupt
+    expect(() =>
+      encodeCWX1({
+        width: 1,
+        height: 1,
+        forecastHour: 0,
+        validEpochSec: 1797660000n,
+        prmsl: new Float32Array([Number.NaN]),
+        u10: new Float32Array([0]),
+        v10: new Float32Array([0]),
+        apcp: new Float32Array([0]),
+        flags: 0,
+      }),
+    ).toThrow(/requires CWX1_FLAG_MISSING_SENTINELS/);
+
+    // flags: 0 succeeds on strictly finite grids
+    const finiteOnly = encodeCWX1({
       width: 1,
       height: 1,
       forecastHour: 0,
       validEpochSec: 1797660000n,
-      prmsl: new Float32Array([Number.NaN]),
-      u10: new Float32Array([0]),
-      v10: new Float32Array([0]),
-      apcp: new Float32Array([Number.NaN]),
+      prmsl: new Float32Array([1012.5]),
+      u10: new Float32Array([3.2]),
+      v10: new Float32Array([-1.4]),
+      apcp: new Float32Array([0.5]),
       flags: 0,
     });
-    const decodedRaw = decodeCWX1(noSentinels);
-    expect(Number.isNaN(decodedRaw.prmsl[0])).toBe(false);
-    expect(decodedRaw.prmsl[0]).toBeCloseTo(-3276.8, 1);
-    expect(decodedRaw.apcp[0]).toBeCloseTo(6553.5, 1);
+    const decodedFinite = decodeCWX1(finiteOnly);
+    expect(decodedFinite.header.flags).toBe(0);
+    expect(decodedFinite.prmsl[0]).toBeCloseTo(1012.5, 1);
+    expect(decodedFinite.apcp[0]).toBeCloseTo(0.5, 1);
+  });
+
+  test("validates reserved flags, reserved bytes, zero dimensions, and region grid match", () => {
+    const valid = encodeCWX1({
+      width: 2,
+      height: 2,
+      forecastHour: 6,
+      validEpochSec: 1797660000n,
+      prmsl: new Float32Array([1010, 1011, 1012, 1013]),
+      u10: new Float32Array([0, 0, 0, 0]),
+      v10: new Float32Array([0, 0, 0, 0]),
+      apcp: new Float32Array([0, 0, 0, 0]),
+    });
+
+    // Reserved flag bit set -> reject
+    const badFlags = new Uint8Array(valid);
+    new DataView(badFlags.buffer).setUint16(6, 0x0002, true);
+    expect(() => decodeCWX1Header(badFlags)).toThrow(/reserved flag bits/);
+
+    // Zero width -> reject
+    const zeroWidth = new Uint8Array(valid);
+    new DataView(zeroWidth.buffer).setUint16(8, 0, true);
+    expect(() => decodeCWX1Header(zeroWidth)).toThrow(/invalid grid dimensions/);
+
+    // Non-zero reserved byte 24..31 -> reject
+    const badReserved = new Uint8Array(valid);
+    badReserved[28] = 0xff;
+    expect(() => decodeCWX1Header(badReserved)).toThrow(/reserved header byte 28/);
+
+    // Region grid dimension assertion
+    const header = decodeCWX1Header(valid);
+    expect(() => assertCWX1GridDimensions(header, { width: 2, height: 2 })).not.toThrow();
+    expect(() => assertCWX1GridDimensions(header, NZ_REGION.grid)).toThrow(/grid dimension mismatch/);
   });
 
   test("rejects plane-length mismatch and varCount mismatch", () => {
