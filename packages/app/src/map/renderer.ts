@@ -10,6 +10,7 @@ import {
   drawCoastlineStroke,
   drawIsobars,
   drawPin,
+  drawPlaceLabels,
   drawPressureCenters,
   drawRainBands,
   drawWindBarbs,
@@ -28,6 +29,7 @@ export interface RenderState {
   readonly rainBands: RainBandPayload | null;
   readonly windBarbs: WindBarbPayload | null;
   readonly centers: readonly PressureCenter[];
+  readonly showPlaces: boolean;
   readonly pin: { readonly lon: number; readonly lat: number; readonly label?: string } | null;
 }
 
@@ -127,6 +129,9 @@ export function renderSynopticCanvas(
   }
   // Blit cached crisp coastline stroke above rainfall wash
   ctx.drawImage(cached.coastCanvas, 0, 0, w, h);
+  if (state.showPlaces) {
+    drawPlaceLabels(ctx, projection, state.pin);
+  }
   if (state.windBarbs) {
     drawWindBarbs(ctx, projection, state.windBarbs);
   }

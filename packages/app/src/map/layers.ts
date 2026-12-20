@@ -6,6 +6,7 @@ import type {
   WindBarbPayload,
 } from "../worker/protocol.ts";
 import { NZ_TASMAN_COASTLINE } from "./coastline.ts";
+import { NZ_TASMAN_PLACES } from "./places.ts";
 import type { MapProjection } from "./projection.ts";
 
 // High-contrast MetVUW-inspired 6-hr rainfall wash palette:
@@ -308,15 +309,15 @@ export function drawWindBarbs(
   ctx.rect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
   ctx.clip();
 
-  ctx.strokeStyle = "rgba(15, 23, 42, 0.72)";
-  ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
-  ctx.lineWidth = 1.15;
+  ctx.strokeStyle = "rgba(30, 58, 95, 0.46)";
+  ctx.fillStyle = "rgba(30, 58, 95, 0.46)";
+  ctx.lineWidth = 0.95;
   ctx.lineCap = "round";
 
-  const shaftLen = 17;
-  const fullBarbLen = 6.5;
-  const halfBarbLen = 3.5;
-  const spacing = 3.2;
+  const shaftLen = 13.5;
+  const fullBarbLen = 5.4;
+  const halfBarbLen = 2.9;
+  const spacing = 2.7;
 
   const data = barbs.data;
   for (let i = 0; i < barbs.count; i++) {
@@ -334,7 +335,7 @@ export function drawWindBarbs(
     const { speedKnots, fromDeg } = windFromUV(u, v);
     if (speedKnots < 2.5) {
       ctx.beginPath();
-      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.arc(px, py, 1.8, 0, Math.PI * 2);
       ctx.stroke();
       continue;
     }
@@ -385,6 +386,91 @@ export function drawWindBarbs(
     }
 
     ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders zoom-tiered Natural Earth place labels above the rainfall wash with
+ * a crisp white halo, screen-space collision avoidance, and pin proximity skipping.
+ */
+export function drawPlaceLabels(
+  ctx: CanvasRenderingContext2D,
+  proj: MapProjection,
+  pin: { readonly lon: number; readonly lat: number } | null,
+) {
+  // Scale tiers by effective pixels-per-degree so mobile (390px) stays uncluttered
+  // at synoptic overview and reveals regional/secondary towns as you zoom in.
+  const pxPerDeg = proj.drawWidth / Math.max(1, proj.lonMax - proj.lonMin);
+  const maxTier = pxPerDeg >= 50 ? 3 : pxPerDeg >= 28 ? 2 : 1;
+  const pinPt = pin ? proj.project(pin.lon, pin.lat) : null;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(proj.offsetX, proj.offsetY, proj.drawWidth, proj.drawHeight);
+  ctx.clip();
+
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+
+  const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+  function hasCollision(box: { x1: number; y1: number; x2: number; y2: number }): boolean {
+    for (const prev of placed) {
+      if (box.x1 < prev.x2 && box.x2 > prev.x1 && box.y1 < prev.y2 && box.y2 > prev.y1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  for (const place of NZ_TASMAN_PLACES) {
+    if (place.tier > maxTier) continue;
+    const [x, y] = proj.project(place.lon, place.lat);
+    if (x < 4 || x > proj.widthPx - 4 || y < 8 || y > proj.heightPx - 8) continue;
+
+    // Skip labels within 45px of the active pin so e.g. "Wellington" doesn't double up
+    if (pinPt && Math.hypot(x - pinPt[0], y - pinPt[1]) < 45) continue;
+
+    const isMajor = place.tier === 1;
+    const fontSize = isMajor ? 11 : place.tier === 2 ? 10 : 9.5;
+    ctx.font = `${isMajor ? "600" : "500"} ${fontSize}px system-ui, -apple-system, sans-serif`;
+    const tw = ctx.measureText(place.name).width;
+
+    // Try 3 candidate placements (right, left, above) so nearby cities like Hamilton & Tauranga both fit
+    const candidates = [
+      { tx: x + 5, ty: y },
+      { tx: x - 5 - tw, ty: y },
+      { tx: x - tw * 0.5, ty: y - 9 },
+    ];
+    let chosen: { tx: number; ty: number; box: { x1: number; y1: number; x2: number; y2: number } } | null = null;
+    for (const c of candidates) {
+      const box = { x1: c.tx - 2, y1: c.ty - 6.5, x2: c.tx + tw + 2, y2: c.ty + 6.5 };
+      if (box.x1 < 2 || box.x2 > proj.widthPx - 2 || box.y1 < 2 || box.y2 > proj.heightPx - 2) {
+        continue;
+      }
+      if (!hasCollision(box)) {
+        chosen = { ...c, box };
+        break;
+      }
+    }
+    if (!chosen) continue;
+    placed.push(chosen.box);
+
+    // Subtle town dot
+    ctx.fillStyle = isMajor ? "rgba(30, 41, 59, 0.72)" : "rgba(51, 65, 85, 0.55)";
+    ctx.beginPath();
+    ctx.arc(x, y, isMajor ? 2.0 : 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Light white halo for legibility over heavy West Coast rain wash
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.90)";
+    ctx.lineWidth = 3;
+    ctx.strokeText(place.name, chosen.tx, chosen.ty);
+
+    ctx.fillStyle = isMajor ? "rgba(30, 41, 59, 0.88)" : "rgba(51, 65, 85, 0.78)";
+    ctx.fillText(place.name, chosen.tx, chosen.ty);
   }
 
   ctx.restore();

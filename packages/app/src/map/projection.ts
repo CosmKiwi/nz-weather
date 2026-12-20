@@ -1,7 +1,7 @@
 import type { GridSpec } from "@cosmkiwi/nz-weather";
 
 export const MIN_VIEWPORT_ZOOM = 1;
-export const MAX_VIEWPORT_ZOOM = 4;
+export const MAX_VIEWPORT_ZOOM = 8;
 
 /**
  * Canvas2D-agnostic viewport state over monotonic longitudes (`150°E..190°E`).

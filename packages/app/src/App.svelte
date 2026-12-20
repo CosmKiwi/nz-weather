@@ -42,12 +42,40 @@
   let playing = $state<boolean>(false);
 
   const initialMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const LAYER_PREFS_KEY = "nz-weather:layers-v1";
 
-  let showRain = $state<boolean>(true);
-  let showIsobars = $state<boolean>(true);
-  let showWind = $state<boolean>(true);
-  let windStride = $state<number>(initialMobile ? 7 : 5);
-  let showTelemetry = $state<boolean>(!initialMobile);
+  interface LayerPrefs {
+    showRain?: boolean;
+    showIsobars?: boolean;
+    showWind?: boolean;
+    showPlaces?: boolean;
+    showTelemetry?: boolean;
+    windStride?: number;
+  }
+
+  function loadLayerPrefs(): LayerPrefs {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LAYER_PREFS_KEY) : null;
+      return raw ? (JSON.parse(raw) as LayerPrefs) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  const savedPrefs = loadLayerPrefs();
+
+  let showRain = $state<boolean>(savedPrefs.showRain ?? true);
+  let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
+  let showWind = $state<boolean>(savedPrefs.showWind ?? true);
+  let showPlaces = $state<boolean>(savedPrefs.showPlaces ?? true);
+  let windStride = $state<number>(
+    typeof savedPrefs.windStride === "number" && savedPrefs.windStride >= 3 && savedPrefs.windStride <= 8
+      ? savedPrefs.windStride
+      : initialMobile
+        ? 7
+        : 5,
+  );
+  let showTelemetry = $state<boolean>(savedPrefs.showTelemetry ?? !initialMobile);
   let pinPanelOpen = $state<boolean>(!initialMobile);
   let layersOpen = $state<boolean>(false);
   let aboutOpen = $state<boolean>(false);
@@ -324,6 +352,7 @@
       rainBands,
       windBarbs,
       centers,
+      showPlaces,
       pin,
     });
     drawMs = res.drawMs;
@@ -460,7 +489,7 @@
     const rect = canvasEl.getBoundingClientRect();
     const px = event.clientX - rect.left;
     const py = event.clientY - rect.top;
-    const targetZoom = vp.zoom >= 3.5 ? 1 : Math.min(4, vp.zoom * 1.6);
+    const targetZoom = vp.zoom >= 7.5 ? 1 : Math.min(8, vp.zoom * 1.6);
     viewport = zoomViewportAt(manifest.grid, vp, px, py, targetZoom);
     redrawCanvas();
   }
@@ -538,6 +567,29 @@
     void adaptiveWindStride;
     void hourFloat;
     requestCompute();
+  });
+
+  $effect(() => {
+    void showPlaces;
+    redrawCanvas();
+  });
+
+  $effect(() => {
+    try {
+      localStorage.setItem(
+        LAYER_PREFS_KEY,
+        JSON.stringify({
+          showRain,
+          showIsobars,
+          showWind,
+          showPlaces,
+          showTelemetry,
+          windStride,
+        }),
+      );
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
   });
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -774,6 +826,7 @@
       <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
       <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
       <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
+      <label><input type="checkbox" bind:checked={showPlaces} /> Places</label>
       <label class="stride">
         Stride
         <input type="range" min="3" max="8" step="1" bind:value={windStride} />
@@ -801,7 +854,7 @@
     ></canvas>
 
     <div class="zoom-controls" aria-label="Map zoom controls">
-      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1.4)} disabled={zoomLevel >= 4} title="Zoom in">+</button>
+      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1.4)} disabled={zoomLevel >= 8} title="Zoom in">+</button>
       <button type="button" class="zoom-btn" onclick={() => zoomByStep(1 / 1.4)} disabled={zoomLevel <= 1} title="Zoom out">−</button>
       {#if zoomLevel > 1.01}
         <button type="button" class="zoom-btn zoom-reset" onclick={resetZoom} title="Reset zoom">
@@ -877,10 +930,10 @@
     </aside>
 
     <div class="legend">
-      <span class="legend-title">6h Rain</span>
+      <span class="legend-title">6h Rain<span class="legend-unit"> (mm)</span></span>
       {#each RAIN_BAND_PALETTE as band}
         <span class="swatch">
-          <i style:background={band.color}></i>{band.label}
+          <i style:background={band.color}></i><span class="swatch-full">{band.label}</span><span class="swatch-short">{band.label.replace(" mm", "")}</span>
         </span>
       {/each}
     </div>
@@ -1037,9 +1090,9 @@
                 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
               </li>
               <li>
-                <strong>Basemap Coastline:</strong> Made with
+                <strong>Basemap Coastline &amp; Place Labels:</strong> Made with
                 <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
-                1:10m Land (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
+                1:10m Land &amp; Populated Places (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
               </li>
             </ul>
           </section>
@@ -1301,6 +1354,11 @@
     height: 11px;
     border-radius: 2px;
     border: 1px solid rgba(15, 23, 42, 0.2);
+  }
+
+  .legend-unit,
+  .swatch-short {
+    display: none;
   }
 
   .telemetry {
@@ -1706,16 +1764,30 @@
       left: 8px;
       right: 8px;
       gap: 5px;
-      padding: 3px 7px;
+      padding: 4px 7px;
       font-size: 9.5px;
       overflow-x: auto;
+      scrollbar-width: none;
       white-space: nowrap;
-      justify-content: flex-start;
+      justify-content: space-between;
+    }
+
+    .legend::-webkit-scrollbar {
+      display: none;
+    }
+
+    .legend-unit,
+    .swatch-short {
+      display: inline;
+    }
+
+    .swatch-full {
+      display: none;
     }
 
     .swatch i {
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
     }
 
     .telemetry {

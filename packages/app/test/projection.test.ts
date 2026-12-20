@@ -63,10 +63,10 @@ describe("ViewportState pan/zoom contract", () => {
     expect(cNegY).toBeCloseTo(cPosY, 5);
   });
 
-  test("panViewport and clampViewport keep center within grid bounds and zoom in [1, 4]", () => {
+  test("panViewport and clampViewport keep center within grid bounds and zoom in [1, 8]", () => {
     const vp0 = createDefaultViewport(grid, 1000, 800);
     const zoomed = clampViewport(grid, { ...vp0, zoom: 10 }, 8);
-    expect(zoomed.zoom).toBe(4);
+    expect(zoomed.zoom).toBe(8);
 
     const pannedFarWest = panViewport(grid, zoomed, 50_000, 0, 8);
     expect(pannedFarWest.centerLon).toBeGreaterThanOrEqual(grid.lonMin);
