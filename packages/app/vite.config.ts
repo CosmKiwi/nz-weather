@@ -34,6 +34,7 @@ function localWeatherDataPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: "./",
   plugins: [svelte(), localWeatherDataPlugin()],
   worker: {
     format: "es",

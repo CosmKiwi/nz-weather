@@ -1,8 +1,9 @@
 const SHELL_CACHE = "nz-weather-shell-v1";
 const FRAME_CACHE = "nz-weather-frames-v1";
 
-// Matches only our own weather binary frames: /data/20261219T06Z/f006.bin or run.bin
-const WEATHER_FRAME_RE = /^\/data\/[0-9]{8}T[0-9]{2}Z\/(?:f[0-9]{3}|run)\.bin$/;
+// Matches only our own weather manifest & binary frames (works at both / and /nz-weather/)
+const WEATHER_MANIFEST_RE = /^(?:\/nz-weather)?\/data\/manifest\.json$/;
+const WEATHER_FRAME_RE = /^(?:\/nz-weather)?\/data\/[0-9]{8}T[0-9]{2}Z\/(?:f[0-9]{3}|run)\.bin$/;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -25,12 +26,12 @@ self.addEventListener("activate", (event) => {
 
 async function pruneOldRuns(activeRunId) {
   if (typeof activeRunId !== "string" || !/^[0-9]{8}T[0-9]{2}Z$/.test(activeRunId)) return;
-  const keepPrefix = `/data/${activeRunId}/`;
+  const keepSegment = `/data/${activeRunId}/`;
   const cache = await caches.open(FRAME_CACHE);
   const requests = await cache.keys();
   await Promise.all(
     requests
-      .filter((r) => !new URL(r.url).pathname.startsWith(keepPrefix))
+      .filter((r) => !new URL(r.url).pathname.includes(keepSegment))
       .map((r) => cache.delete(r)),
   );
 }
@@ -61,7 +62,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   // 1. Network-first for weather manifest.json + prune stale GFS run caches
-  if (url.pathname === "/data/manifest.json") {
+  if (WEATHER_MANIFEST_RE.test(url.pathname)) {
     event.respondWith(
       fetch(req)
         .then(async (res) => {

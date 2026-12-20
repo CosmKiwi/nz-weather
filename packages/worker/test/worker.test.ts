@@ -406,4 +406,39 @@ describe("nz-weather Cloudflare Worker", () => {
     );
     expect(fullRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
+
+  test("handles /nz-weather subpath mount: 301 redirect, /nz-weather/api/point, and ASSETS forwarding", async () => {
+    const assetRequests: string[] = [];
+    const env = {
+      ...createTestEnv(),
+      ASSETS: {
+        async fetch(req: Request): Promise<Response> {
+          assetRequests.push(new URL(req.url).pathname);
+          return new Response("<html>PWA</html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        },
+      },
+    };
+
+    // Bare /nz-weather -> 301 /nz-weather/
+    const redir = await worker.fetch(new Request("https://cosm.kiwi/nz-weather"), env);
+    expect(redir.status).toBe(301);
+    expect(redir.headers.get("Location")).toBe("https://cosm.kiwi/nz-weather/");
+
+    // Subpath /nz-weather/api/point strips prefix and succeeds
+    const apiRes = await worker.fetch(
+      new Request("https://cosm.kiwi/nz-weather/api/point?lat=-41.29&lon=174.78&hour=6"),
+      env,
+    );
+    expect(apiRes.status).toBe(200);
+
+    // Subpath /nz-weather/ and /nz-weather/assets/app.js forward to ASSETS with prefix stripped
+    const pwaRes = await worker.fetch(new Request("https://cosm.kiwi/nz-weather/"), env);
+    expect(pwaRes.status).toBe(200);
+    expect(await pwaRes.text()).toContain("PWA");
+    await worker.fetch(new Request("https://cosm.kiwi/nz-weather/assets/app.js"), env);
+    expect(assetRequests).toEqual(["/", "/assets/app.js"]);
+  });
 });

@@ -67,7 +67,7 @@ jobs:
           cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml
           bun run typecheck
 
-      - name: Deploy Cloudflare Worker (when CLOUDFLARE_API_TOKEN is set and not dry_run)
+      - name: Deploy Cloudflare Worker + PWA Assets (when CLOUDFLARE_API_TOKEN is set and not dry_run)
         if: steps.ver.outputs.dry_run != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -77,6 +77,7 @@ jobs:
             echo "CLOUDFLARE_API_TOKEN not set; skipping Cloudflare Worker deploy."
             exit 0
           fi
+          bun run build:app
           bunx wrangler deploy --config packages/worker/wrangler.toml
 
       # Once PRE-PUB-1 (packages/core dist/*.js + dist/*.d.ts) is complete, enable

@@ -2,6 +2,15 @@ name = "nz-weather-worker"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
+routes = [
+  { pattern = "cosm.kiwi/nz-weather*", zone_name = "cosm.kiwi" }
+]
+
+[assets]
+directory = "../app/dist"
+binding = "ASSETS"
+run_worker_first = true
+
 [[r2_buckets]]
 binding = "WEATHER_BUCKET"
 bucket_name = "nz-weather-data"

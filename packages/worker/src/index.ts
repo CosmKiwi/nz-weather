@@ -34,8 +34,13 @@ export interface R2BucketLike {
   ): Promise<R2ObjectLike | null>;
 }
 
+export interface AssetsFetcherLike {
+  fetch(request: Request): Promise<Response>;
+}
+
 export interface Env {
   readonly WEATHER_BUCKET: R2BucketLike;
+  readonly ASSETS?: AssetsFetcherLike;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -381,7 +386,18 @@ export default {
     }
 
     const url = new URL(request.url);
-    const path = url.pathname;
+    const rawPath = url.pathname;
+
+    // Canonical trailing slash for subpath mount so relative ./assets and ./data resolve cleanly
+    if (rawPath === "/nz-weather") {
+      return Response.redirect(`${url.origin}/nz-weather/${url.search}`, 301);
+    }
+
+    // Strip optional /nz-weather mount prefix so Worker works identically on
+    // https://cosm.kiwi/nz-weather/* and root *.workers.dev / localhost
+    const path = rawPath.startsWith("/nz-weather/")
+      ? rawPath.slice("/nz-weather".length)
+      : rawPath;
 
     // 1. Static R2 mirror for /data/manifest.json and /data/{runId}/*.bin
     if (path.startsWith("/data/")) {
@@ -471,7 +487,7 @@ export default {
     }
 
     // 5. Health / discovery
-    if (path === "/" || path === "/health") {
+    if (path === "/health" || (path === "/" && !env.ASSETS)) {
       return jsonResponse({
         service: "@cosmkiwi/nz-weather-worker",
         endpoints: [
@@ -481,8 +497,15 @@ export default {
           "/mcp",
           "/llms.txt",
           "/llms-full.txt",
+          "/health",
         ],
       });
+    }
+
+    // 6. Serve Svelte 5 PWA static assets (with /nz-weather prefix already stripped)
+    if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
+      const assetUrl = new URL(`${path}${url.search}`, url.origin);
+      return env.ASSETS.fetch(new Request(assetUrl.toString(), request));
     }
 
     return jsonResponse({ error: "Not found" }, 404);

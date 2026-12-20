@@ -149,6 +149,32 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
     expect(remainingKeys).toEqual(["/data/20261219T12Z/f000.bin"]);
   });
 
+  test("handles /nz-weather/ subpath manifest pruning and frame caching", async () => {
+    const harness = createSwHarness(async () =>
+      new Response(JSON.stringify({ runId: "20261219T12Z" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const frameCache = harness.getOrCreateCache("nz-weather-frames-v1");
+    await frameCache.put(
+      new Request("https://weather.cosm.kiwi/nz-weather/data/20261219T06Z/f000.bin"),
+      new Response("old", { status: 200 }),
+    );
+    await frameCache.put(
+      new Request("https://weather.cosm.kiwi/nz-weather/data/20261219T12Z/f000.bin"),
+      new Response("new", { status: 200 }),
+    );
+
+    const manifestReq = new Request("https://weather.cosm.kiwi/nz-weather/data/manifest.json");
+    const res = await harness.dispatchFetch(manifestReq).responsePromise!;
+    expect(res.status).toBe(200);
+
+    const remainingKeys = (await frameCache.keys()).map((r) => new URL(r.url).pathname);
+    expect(remainingKeys).toEqual(["/nz-weather/data/20261219T12Z/f000.bin"]);
+  });
+
   test("returns a valid 503 Response on offline miss (never undefined)", async () => {
     const harness = createSwHarness(async () => {
       throw new TypeError("Failed to fetch (offline)");

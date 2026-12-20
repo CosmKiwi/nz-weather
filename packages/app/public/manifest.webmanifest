@@ -2,13 +2,13 @@
   "name": "NZ Weather — Live GFS Synoptic Viewer",
   "short_name": "NZ Weather",
   "description": "Zero-bloat 60 FPS New Zealand & Tasman synoptic weather viewer powered by NOAA GFS 0.25deg and @cosmkiwi/edge-spatial-wasm.",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

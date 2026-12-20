@@ -423,7 +423,7 @@
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
     try {
-      const dataBase = (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "/data";
+      const dataBase = (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "./data";
       const res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
       if (!res.ok) {
         throw new Error(
