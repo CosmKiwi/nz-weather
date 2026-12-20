@@ -14,15 +14,82 @@ import {
   drawRainBands,
   drawWindBarbs,
 } from "./layers.ts";
-import { createMercatorProjection, type MapProjection } from "./projection.ts";
+import {
+  createDefaultViewport,
+  createViewportProjection,
+  type MapProjection,
+  type ViewportState,
+} from "./projection.ts";
 
 export interface RenderState {
   readonly grid: GridSpec;
+  readonly viewport: ViewportState | null;
   readonly isolines: IsolinePayload | null;
   readonly rainBands: RainBandPayload | null;
   readonly windBarbs: WindBarbPayload | null;
   readonly centers: readonly PressureCenter[];
   readonly pin: { readonly lon: number; readonly lat: number; readonly label?: string } | null;
+}
+
+interface BasemapCache {
+  key: string;
+  baseCanvas: HTMLCanvasElement;
+  coastCanvas: HTMLCanvasElement;
+}
+
+let basemapCache: BasemapCache | null = null;
+
+function basemapCacheKey(proj: MapProjection, dpr: number): string {
+  return [
+    dpr.toFixed(2),
+    proj.widthPx,
+    proj.heightPx,
+    proj.offsetX.toFixed(2),
+    proj.offsetY.toFixed(2),
+    proj.drawWidth.toFixed(2),
+    proj.drawHeight.toFixed(2),
+  ].join("|");
+}
+
+function getOrBuildBasemapCache(
+  proj: MapProjection,
+  w: number,
+  h: number,
+  dpr: number,
+): BasemapCache {
+  const key = basemapCacheKey(proj, dpr);
+  if (basemapCache && basemapCache.key === key) {
+    return basemapCache;
+  }
+
+  const pw = Math.floor(w * dpr);
+  const ph = Math.floor(h * dpr);
+  const baseCanvas = basemapCache?.baseCanvas ?? document.createElement("canvas");
+  const coastCanvas = basemapCache?.coastCanvas ?? document.createElement("canvas");
+
+  if (baseCanvas.width !== pw || baseCanvas.height !== ph) {
+    baseCanvas.width = pw;
+    baseCanvas.height = ph;
+  }
+  if (coastCanvas.width !== pw || coastCanvas.height !== ph) {
+    coastCanvas.width = pw;
+    coastCanvas.height = ph;
+  }
+
+  const baseCtx = baseCanvas.getContext("2d");
+  const coastCtx = coastCanvas.getContext("2d");
+  if (baseCtx && coastCtx) {
+    baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    baseCtx.clearRect(0, 0, w, h);
+    drawBaseMap(baseCtx, proj);
+
+    coastCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    coastCtx.clearRect(0, 0, w, h);
+    drawCoastlineStroke(coastCtx, proj);
+  }
+
+  basemapCache = { key, baseCanvas, coastCanvas };
+  return basemapCache;
 }
 
 export function renderSynopticCanvas(
@@ -46,14 +113,20 @@ export function renderSynopticCanvas(
   }
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const projection = createMercatorProjection(state.grid, w, h, 8);
+  const vp = state.viewport
+    ? { ...state.viewport, widthPx: w, heightPx: h }
+    : createDefaultViewport(state.grid, w, h);
+  const projection = createViewportProjection(state.grid, vp, 8);
 
-  drawBaseMap(ctx, projection);
+  // Blit cached static basemap (ocean + graticule + landmass fill) in ~0.05 ms
+  const cached = getOrBuildBasemapCache(projection, w, h, dpr);
+  ctx.drawImage(cached.baseCanvas, 0, 0, w, h);
+
   if (state.rainBands) {
     drawRainBands(ctx, projection, state.rainBands);
   }
-  // Re-stroke coastline above rainfall wash so NZ shores stay razor-sharp under heavy rain
-  drawCoastlineStroke(ctx, projection);
+  // Blit cached crisp coastline stroke above rainfall wash
+  ctx.drawImage(cached.coastCanvas, 0, 0, w, h);
   if (state.windBarbs) {
     drawWindBarbs(ctx, projection, state.windBarbs);
   }

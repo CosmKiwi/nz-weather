@@ -38,22 +38,27 @@ export function drawBaseMap(ctx: CanvasRenderingContext2D, proj: MapProjection) 
   ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillStyle = "rgba(30, 58, 95, 0.60)";
 
+  const labelY = Math.min(proj.heightPx - 6, proj.offsetY + proj.drawHeight - 6);
+  const labelX = Math.max(5, proj.offsetX + 5);
+
   for (let lon = 155; lon <= 185; lon += 5) {
     const [x] = proj.project(lon, proj.latMin);
+    if (x < -40 || x > proj.widthPx + 40) continue;
     ctx.beginPath();
-    ctx.moveTo(x, proj.offsetY);
-    ctx.lineTo(x, proj.offsetY + proj.drawHeight);
+    ctx.moveTo(x, Math.max(0, proj.offsetY));
+    ctx.lineTo(x, Math.min(proj.heightPx, proj.offsetY + proj.drawHeight));
     ctx.stroke();
     const label = lon === 180 ? "180°" : lon > 180 ? `${360 - lon}°W` : `${lon}°E`;
-    ctx.fillText(label, x + 3, proj.offsetY + proj.drawHeight - 6);
+    ctx.fillText(label, x + 3, labelY);
   }
   for (let lat = -50; lat <= -30; lat += 5) {
     const [, y] = proj.project(proj.lonMin, lat);
+    if (y < -20 || y > proj.heightPx + 20) continue;
     ctx.beginPath();
-    ctx.moveTo(proj.offsetX, y);
-    ctx.lineTo(proj.offsetX + proj.drawWidth, y);
+    ctx.moveTo(Math.max(0, proj.offsetX), y);
+    ctx.lineTo(Math.min(proj.widthPx, proj.offsetX + proj.drawWidth), y);
     ctx.stroke();
-    ctx.fillText(`${Math.abs(lat)}°S`, proj.offsetX + 5, y - 4);
+    ctx.fillText(`${Math.abs(lat)}°S`, labelX, y - 4);
   }
 
   // Landmasses (drawn before rain wash, coastline re-stroked cleanly on top)
@@ -321,6 +326,10 @@ export function drawWindBarbs(
     const u = data[off + 2]!;
     const v = data[off + 3]!;
     const [px, py] = proj.project(lon, lat);
+    // Skip barbs outside the visible viewport when zoomed in
+    if (px < -24 || px > proj.widthPx + 24 || py < -24 || py > proj.heightPx + 24) {
+      continue;
+    }
 
     const { speedKnots, fromDeg } = windFromUV(u, v);
     if (speedKnots < 2.5) {

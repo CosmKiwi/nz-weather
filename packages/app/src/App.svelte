@@ -5,7 +5,15 @@
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
-  import type { MapProjection } from "./map/projection.ts";
+  import {
+    clampViewport,
+    createDefaultViewport,
+    effectiveWindStride,
+    panViewport,
+    zoomViewportAt,
+    type MapProjection,
+    type ViewportState,
+  } from "./map/projection.ts";
   import { renderSynopticCanvas } from "./map/renderer.ts";
   import {
     getNowHourFloat,
@@ -59,6 +67,22 @@
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let lastProjection: MapProjection | null = null;
+  let viewport = $state<ViewportState | null>(null);
+  let isPanning = $state<boolean>(false);
+
+  let zoomLevel = $derived(viewport?.zoom ?? 1);
+  let adaptiveWindStride = $derived(effectiveWindStride(windStride, zoomLevel));
+
+  // Pointer/touch gesture tracking (pan + two-finger pinch zoom)
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let dragPointerId: number | null = null;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragMoved = false;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+  let lastPinchMidX = 0;
+  let lastPinchMidY = 0;
 
   let worker: Worker | null = null;
   let nextReqId = 1;
@@ -268,16 +292,31 @@
       showIsobars,
       showRain,
       showWind,
-      windStride,
+      windStride: adaptiveWindStride,
       pin: pin ? { lon: pin.lon, lat: pin.lat } : null,
     };
     worker.postMessage(req);
   }
 
+  function ensureViewport(): ViewportState | null {
+    if (!canvasEl || !manifest) return null;
+    const rect = canvasEl.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    if (!viewport) {
+      viewport = createDefaultViewport(manifest.grid, w, h);
+    } else if (viewport.widthPx !== w || viewport.heightPx !== h) {
+      viewport = clampViewport(manifest.grid, { ...viewport, widthPx: w, heightPx: h });
+    }
+    return viewport;
+  }
+
   function redrawCanvas() {
     if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
     const res = renderSynopticCanvas(canvasEl, {
       grid: manifest.grid,
+      viewport: vp,
       isolines,
       rainBands,
       windBarbs,
@@ -288,11 +327,8 @@
     lastProjection = res.projection;
   }
 
-  function handleCanvasClick(event: MouseEvent) {
-    if (!canvasEl || !lastProjection) return;
-    const rect = canvasEl.getBoundingClientRect();
-    const px = event.clientX - rect.left;
-    const py = event.clientY - rect.top;
+  function pinAtCanvasPoint(px: number, py: number) {
+    if (!lastProjection) return;
     const [lon, lat] = lastProjection.unproject(px, py);
     if (
       lon < lastProjection.lonMin ||
@@ -306,6 +342,143 @@
     pin = { lon, lat, label: `${Math.abs(lat).toFixed(2)}°S, ${displayLon}` };
     requestCompute();
     requestTimelineSample();
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (!canvasEl || !manifest) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    canvasEl.setPointerCapture(event.pointerId);
+    const rect = canvasEl.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    activePointers.set(event.pointerId, { x, y });
+
+    if (activePointers.size === 1) {
+      dragPointerId = event.pointerId;
+      dragStartX = x;
+      dragStartY = y;
+      dragMoved = false;
+    } else if (activePointers.size === 2) {
+      // Transition to two-finger pinch zoom
+      dragPointerId = null;
+      dragMoved = true;
+      const pts = [...activePointers.values()];
+      pinchStartDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+      pinchStartZoom = ensureViewport()?.zoom ?? 1;
+      lastPinchMidX = (pts[0]!.x + pts[1]!.x) * 0.5;
+      lastPinchMidY = (pts[0]!.y + pts[1]!.y) * 0.5;
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (!canvasEl || !manifest || !activePointers.has(event.pointerId)) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const prev = activePointers.get(event.pointerId)!;
+    activePointers.set(event.pointerId, { x, y });
+
+    if (activePointers.size === 2) {
+      const vp = ensureViewport();
+      if (!vp || pinchStartDist < 1) return;
+      const pts = [...activePointers.values()];
+      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+      const midX = (pts[0]!.x + pts[1]!.x) * 0.5;
+      const midY = (pts[0]!.y + pts[1]!.y) * 0.5;
+      const nextZoom = pinchStartZoom * (dist / pinchStartDist);
+      let nextVp = panViewport(manifest.grid, vp, midX - lastPinchMidX, midY - lastPinchMidY);
+      nextVp = zoomViewportAt(manifest.grid, nextVp, midX, midY, nextZoom);
+      viewport = nextVp;
+      lastPinchMidX = midX;
+      lastPinchMidY = midY;
+      redrawCanvas();
+      return;
+    }
+
+    if (event.pointerId === dragPointerId) {
+      const totalDist = Math.hypot(x - dragStartX, y - dragStartY);
+      if (totalDist > 5) {
+        dragMoved = true;
+        isPanning = true;
+      }
+      if (dragMoved) {
+        const vp = ensureViewport();
+        if (vp && vp.zoom > 1) {
+          viewport = panViewport(manifest.grid, vp, x - prev.x, y - prev.y);
+          redrawCanvas();
+        }
+      }
+    }
+  }
+
+  function handlePointerUp(event: PointerEvent) {
+    if (!canvasEl) return;
+    if (canvasEl.hasPointerCapture(event.pointerId)) {
+      canvasEl.releasePointerCapture(event.pointerId);
+    }
+    const wasSingleTap =
+      event.pointerId === dragPointerId && !dragMoved && activePointers.size === 1;
+    const pt = activePointers.get(event.pointerId);
+    activePointers.delete(event.pointerId);
+
+    if (activePointers.size === 0) {
+      dragPointerId = null;
+      isPanning = false;
+      if (wasSingleTap && pt) {
+        pinAtCanvasPoint(pt.x, pt.y);
+      }
+    } else if (activePointers.size === 1) {
+      // One finger lifted from pinch -> cleanly resume single-pointer tracking without pinning
+      const [remainingId, remainingPt] = [...activePointers.entries()][0]!;
+      dragPointerId = remainingId;
+      dragStartX = remainingPt.x;
+      dragStartY = remainingPt.y;
+      dragMoved = true;
+    }
+  }
+
+  function handleWheel(event: WheelEvent) {
+    if (!canvasEl || !manifest) return;
+    event.preventDefault();
+    const vp = ensureViewport();
+    if (!vp) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const factor = Math.exp(-event.deltaY * 0.0018);
+    viewport = zoomViewportAt(manifest.grid, vp, px, py, vp.zoom * factor);
+    redrawCanvas();
+  }
+
+  function handleDblClick(event: MouseEvent) {
+    if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
+    if (!vp) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const targetZoom = vp.zoom >= 3.5 ? 1 : Math.min(4, vp.zoom * 1.6);
+    viewport = zoomViewportAt(manifest.grid, vp, px, py, targetZoom);
+    redrawCanvas();
+  }
+
+  function zoomByStep(factor: number) {
+    if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
+    if (!vp) return;
+    viewport = zoomViewportAt(manifest.grid, vp, vp.widthPx * 0.5, vp.heightPx * 0.5, vp.zoom * factor);
+    redrawCanvas();
+  }
+
+  function resetZoom() {
+    if (!canvasEl || !manifest) return;
+    const rect = canvasEl.getBoundingClientRect();
+    viewport = createDefaultViewport(
+      manifest.grid,
+      Math.max(1, Math.floor(rect.width)),
+      Math.max(1, Math.floor(rect.height)),
+    );
+    redrawCanvas();
   }
 
   function handleAddressSelect(addr: ResolvedAddress) {
@@ -355,11 +528,11 @@
   }
 
   $effect(() => {
-    // React to layer/stride/slider changes
+    // React to layer/stride/slider changes (adaptiveWindStride only steps at discrete zoom thresholds)
     void showRain;
     void showIsobars;
     void showWind;
-    void windStride;
+    void adaptiveWindStride;
     void hourFloat;
     requestCompute();
   });
@@ -598,7 +771,28 @@
       <div class="error-banner">{errorMsg}</div>
     {/if}
 
-    <canvas bind:this={canvasEl} class="synoptic-canvas" onclick={handleCanvasClick}></canvas>
+    <canvas
+      bind:this={canvasEl}
+      class="synoptic-canvas"
+      class:panning={isPanning}
+      class:zoomed={zoomLevel > 1}
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={handlePointerUp}
+      onpointercancel={handlePointerUp}
+      onwheel={handleWheel}
+      ondblclick={handleDblClick}
+    ></canvas>
+
+    <div class="zoom-controls" aria-label="Map zoom controls">
+      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1.4)} disabled={zoomLevel >= 4} title="Zoom in">+</button>
+      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1 / 1.4)} disabled={zoomLevel <= 1} title="Zoom out">−</button>
+      {#if zoomLevel > 1.01}
+        <button type="button" class="zoom-btn zoom-reset" onclick={resetZoom} title="Reset zoom">
+          {zoomLevel.toFixed(1)}× ↺
+        </button>
+      {/if}
+    </div>
 
     <aside class="pin-panel" class:collapsed={!pinPanelOpen}>
       <button
@@ -881,6 +1075,56 @@
     height: 100%;
     display: block;
     cursor: crosshair;
+    touch-action: none;
+  }
+
+  .synoptic-canvas.zoomed {
+    cursor: grab;
+  }
+
+  .synoptic-canvas.panning {
+    cursor: grabbing;
+  }
+
+  .zoom-controls {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .zoom-btn {
+    min-width: 30px;
+    height: 30px;
+    padding: 0 6px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zoom-btn:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.96);
+    border-color: rgba(148, 163, 184, 0.5);
+  }
+
+  .zoom-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .zoom-reset {
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #93c5fd;
   }
 
   .error-banner {
