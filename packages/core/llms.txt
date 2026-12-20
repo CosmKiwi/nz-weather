@@ -1,4 +1,4 @@
-# `@cosmkiwi/nz-weather` (v0.2.0)
+# `@cosmkiwi/nz-weather` (v0.2.1)
 
 > High-signal New Zealand & Tasman Sea synoptic weather infrastructure: NOAA GFS 0.25° byte-range ingestion, compact `CWX1` binary frames on Cloudflare R2, Cloudflare Worker REST + MCP edge API, and a 60 FPS Svelte 5 PWA powered by `@cosmkiwi/edge-spatial-wasm` and `@cosmkiwi/anz-address-svelte`.
 
