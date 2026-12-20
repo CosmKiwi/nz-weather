@@ -10,8 +10,9 @@ import { NZ_TASMAN_PLACES } from "./places.ts";
 import type { MapProjection } from "./projection.ts";
 
 // High-contrast MetVUW-inspired 6-hr rainfall wash palette:
-// [0.5-2, 2-5, 5-10, 10-20, 20-50, 50+] mm
+// [0.2-0.5, 0.5-2, 2-5, 5-10, 10-20, 20-50, 50+] mm
 export const RAIN_BAND_PALETTE: readonly { label: string; color: string }[] = [
+  { label: "0.2–0.5 mm", color: "rgba(232, 121, 249, 0.22)" }, // light shower / drizzle mist
   { label: "0.5–2 mm", color: "rgba(217, 70, 239, 0.44)" },   // vivid magenta-violet
   { label: "2–5 mm", color: "rgba(124, 58, 237, 0.56)" },     // electric purple
   { label: "5–10 mm", color: "rgba(37, 99, 235, 0.68)" },     // cobalt blue

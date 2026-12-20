@@ -28,8 +28,8 @@ const ISOBAR_LEVELS = new Float32Array(
   Array.from({ length: 27 }, (_, i) => 948 + i * 4), // 948..1052 hPa every 4 hPa
 );
 
-// MetVUW-inspired 6-hour accumulated rainfall wash bands (mm)
-const RAIN_THRESHOLDS = new Float32Array([0.5, 2, 5, 10, 20, 50, 500]);
+// MetVUW-inspired 6-hour accumulated rainfall wash bands (mm), including 0.2-0.5 mm light showers
+const RAIN_THRESHOLDS = new Float32Array([0.2, 0.5, 2, 5, 10, 20, 50, 500]);
 
 let manifest: WeatherManifest | null = null;
 const store = new FrameStore();
@@ -212,14 +212,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       let isoVertices = 0;
       if (msg.showIsobars) {
         const t0 = performance.now();
-        using iso = isolinesFromGrid(prmsl, width, height, lonMin, latMin, dx, dy, ISOBAR_LEVELS);
-        const levelValues = iso.levelValues;
-        const lineOffsets = iso.lineOffsets;
-        const vertices = iso.verticesF32;
-        isoMs = performance.now() - t0;
-        isoVertices = vertices.length / 2;
-        isolines = { levelValues, lineOffsets, vertices };
-        transfers.push(levelValues.buffer, lineOffsets.buffer, vertices.buffer);
+        // Explicit try/finally .free() instead of `using` for Safari/iOS WebKit compatibility
+        // (Safari lacks native Symbol.dispose, which causes wasm-bindgen `using` to throw).
+        const iso = isolinesFromGrid(prmsl, width, height, lonMin, latMin, dx, dy, ISOBAR_LEVELS);
+        try {
+          const levelValues = iso.levelValues;
+          const lineOffsets = iso.lineOffsets;
+          const vertices = iso.verticesF32;
+          isoMs = performance.now() - t0;
+          isoVertices = vertices.length / 2;
+          isolines = { levelValues, lineOffsets, vertices };
+          transfers.push(levelValues.buffer, lineOffsets.buffer, vertices.buffer);
+        } finally {
+          iso.free();
+        }
       }
 
       let rainBands: RainBandPayload | null = null;
@@ -227,7 +233,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       let bandVertices = 0;
       if (msg.showRain) {
         const t0 = performance.now();
-        using bands = contourPolygonsFromGrid(
+        const bands = contourPolygonsFromGrid(
           rain6,
           width,
           height,
@@ -237,21 +243,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           dy,
           RAIN_THRESHOLDS,
         );
-        const bandIndices = bands.bandIndices;
-        const bandMin = bands.bandMin;
-        const bandMax = bands.bandMax;
-        const ringOffsets = bands.ringOffsets;
-        const vertices = bands.verticesF32;
-        bandsMs = performance.now() - t0;
-        bandVertices = vertices.length / 2;
-        rainBands = { bandIndices, bandMin, bandMax, ringOffsets, vertices };
-        transfers.push(
-          bandIndices.buffer,
-          bandMin.buffer,
-          bandMax.buffer,
-          ringOffsets.buffer,
-          vertices.buffer,
-        );
+        try {
+          const bandIndices = bands.bandIndices;
+          const bandMin = bands.bandMin;
+          const bandMax = bands.bandMax;
+          const ringOffsets = bands.ringOffsets;
+          const vertices = bands.verticesF32;
+          bandsMs = performance.now() - t0;
+          bandVertices = vertices.length / 2;
+          rainBands = { bandIndices, bandMin, bandMax, ringOffsets, vertices };
+          transfers.push(
+            bandIndices.buffer,
+            bandMin.buffer,
+            bandMax.buffer,
+            ringOffsets.buffer,
+            vertices.buffer,
+          );
+        } finally {
+          bands.free();
+        }
       }
 
       let windBarbs: WindBarbPayload | null = null;
