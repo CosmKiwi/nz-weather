@@ -815,6 +815,7 @@
         class="panel-toggle"
         onclick={() => (pinPanelOpen = !pinPanelOpen)}
         aria-expanded={pinPanelOpen}
+        title={pinPanelOpen ? "Hide location panel" : "Tap to search NZ address or view details"}
       >
         {#if pinPanelOpen}
           ← Map
@@ -825,10 +826,11 @@
             {#if pinWind}{pinWind.speedKnots.toFixed(0)}kt {compassDir(pinWind.fromDeg)}{:else}—{/if} ·
             {pinSample.rain6HrMm.toFixed(1)}mm
           </span>
+          <span class="loc-pill-chev" aria-hidden="true">▾</span>
         {:else if pin}
-          Pin: {pin.label}
+          Pin: {pin.label} <span class="loc-pill-chev" aria-hidden="true">▾</span>
         {:else}
-          Pin Address
+          Pin Address <span class="loc-pill-chev" aria-hidden="true">▾</span>
         {/if}
       </button>
 
@@ -899,8 +901,22 @@
 
   <footer class="bottom-chrome">
     <div class="scrubber-bar">
-      <button class="play-btn" onclick={togglePlay}>
-        {playing ? "Pause" : "Play"}
+      <button
+        class="play-btn"
+        onclick={togglePlay}
+        aria-label={playing ? "Pause forecast playback" : "Play forecast playback"}
+        title={playing ? "Pause (Space)" : "Play (Space)"}
+      >
+        {#if playing}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <rect x="3" y="2.5" width="3.8" height="11" rx="1" />
+            <rect x="9.2" y="2.5" width="3.8" height="11" rx="1" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M4 2.5a.8.8 0 0 1 1.22-.68l8.6 5.5a.8.8 0 0 1 0 1.36l-8.6 5.5A.8.8 0 0 1 4 13.5v-11Z" />
+          </svg>
+        {/if}
       </button>
       <div class="scrubber-wrap">
         {#if manifest && pin && timelineSamples.length >= 2}
@@ -1449,10 +1465,15 @@
     color: #fff;
     border: none;
     border-radius: 6px;
-    padding: 6px 14px;
-    font-weight: 600;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
-    min-width: 68px;
+    flex-shrink: 0;
   }
 
   .play-btn:hover {
@@ -1462,6 +1483,7 @@
   .scrubber-wrap {
     position: relative;
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -1603,6 +1625,12 @@
     font-weight: 500;
   }
 
+  .loc-pill-chev {
+    margin-left: 5px;
+    color: #94a3b8;
+    font-size: 10px;
+  }
+
   .mobile-only {
     display: none;
   }
@@ -1705,9 +1733,10 @@
     }
 
     .play-btn {
-      min-width: 56px;
-      padding: 6px 10px;
-      font-size: 12px;
+      width: 38px;
+      height: 38px;
+      min-width: 38px;
+      padding: 0;
     }
 
     .desktop-only {

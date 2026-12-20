@@ -217,4 +217,14 @@
     pointer-events: none;
     box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
   }
+
+  @media (max-width: 640px) {
+    .spell-container {
+      margin: 0 2px 4px;
+    }
+
+    .spell-key {
+      display: none;
+    }
+  }
 </style>

@@ -81,6 +81,17 @@ describe("ViewportState pan/zoom contract", () => {
     expect(reset.centerLon).toBeCloseTo(vp0.centerLon, 4);
   });
 
+  test("createDefaultViewport starts zoomed-to-fit centered on NZ in portrait mode", () => {
+    const portrait = createDefaultViewport(grid, 390, 844);
+    expect(portrait.zoom).toBeGreaterThan(1.5);
+    expect(portrait.zoom).toBeLessThanOrEqual(2.6);
+    expect(portrait.centerLon).toBeCloseTo(172.8, 1);
+
+    // Users can still zoom out to full 1x Tasman view
+    const zoomedOut = clampViewport(grid, { ...portrait, zoom: 1 }, 8);
+    expect(zoomedOut.zoom).toBe(1);
+  });
+
   test("effectiveWindStride reveals denser barbs as zoom increases", () => {
     expect(effectiveWindStride(6, 1)).toBe(6);
     expect(effectiveWindStride(6, 2)).toBe(4);

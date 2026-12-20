@@ -66,20 +66,41 @@ function computeBaseScale(
 }
 
 /**
- * Returns the default full-grid fit viewport (zoom = 1.0, centered in Mercator space).
+ * Returns the default viewport for the given canvas size:
+ * - Landscape / square: full-grid fit (`zoom = 1.0`, centered in Mercator space).
+ * - Portrait (`heightPx > widthPx * 1.15`, e.g. mobile phones): zoomed to fill
+ *   vertically and centered on New Zealand (`172.8°E, -41.2°S`) so the map fills
+ *   the screen cleanly while still allowing pinch/button zoom-out to `1.0×`.
  */
 export function createDefaultViewport(
   grid: GridSpec,
   widthPx: number,
   heightPx: number,
 ): ViewportState {
+  const w = Math.max(1, widthPx);
+  const h = Math.max(1, heightPx);
   const { lonMin, lonMax, yMin, yMax } = gridBounds(grid);
+
+  if (h > w * 1.15) {
+    const portraitZoom = Math.min(2.6, Math.max(1.4, (h / w) * 0.95));
+    const nzLon = 172.8;
+    const nzLat = -41.2;
+    const centerLon = nzLon >= lonMin && nzLon <= lonMax ? nzLon : (lonMin + lonMax) * 0.5;
+    return clampViewport(grid, {
+      centerLon,
+      centerLat: nzLat,
+      zoom: portraitZoom,
+      widthPx: w,
+      heightPx: h,
+    });
+  }
+
   return {
     centerLon: (lonMin + lonMax) * 0.5,
     centerLat: invMercatorY((yMin + yMax) * 0.5),
     zoom: 1,
-    widthPx: Math.max(1, widthPx),
-    heightPx: Math.max(1, heightPx),
+    widthPx: w,
+    heightPx: h,
   };
 }
 
