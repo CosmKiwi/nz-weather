@@ -41,12 +41,15 @@
   let hourFloat = $state<number>(6);
   let playing = $state<boolean>(false);
 
+  const initialMobile = typeof window !== "undefined" && window.innerWidth < 768;
+
   let showRain = $state<boolean>(true);
   let showIsobars = $state<boolean>(true);
   let showWind = $state<boolean>(true);
-  let windStride = $state<number>(5);
-  let showTelemetry = $state<boolean>(true);
-  let pinPanelOpen = $state<boolean>(true);
+  let windStride = $state<number>(initialMobile ? 7 : 5);
+  let showTelemetry = $state<boolean>(!initialMobile);
+  let pinPanelOpen = $state<boolean>(!initialMobile);
+  let layersOpen = $state<boolean>(false);
   let aboutOpen = $state<boolean>(false);
   let timeJumpOpen = $state<boolean>(false);
 
@@ -539,6 +542,10 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.code === "Escape") {
+      if (layersOpen) {
+        layersOpen = false;
+        return;
+      }
       if (timeJumpOpen) {
         timeJumpOpen = false;
         return;
@@ -739,11 +746,20 @@
     <div class="brand">
       <strong>NZ Weather</strong>
       {#if manifest}
-        <span class="pill">{manifest.source.model} · {manifest.runId}</span>
+        <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
         <span class="pill" class:stale={isStale}>
-          {isStale ? "Stale run (>12h)" : "Fresh run"}
+          {isStale ? "Stale (>12h)" : "Fresh"}
         </span>
       {/if}
+      <button
+        type="button"
+        class="layers-toggle"
+        class:active={layersOpen}
+        onclick={() => (layersOpen = !layersOpen)}
+        aria-expanded={layersOpen}
+      >
+        Layers
+      </button>
     </div>
 
     <TimeJump
@@ -754,7 +770,7 @@
       onJump={handleTimeJump}
     />
 
-    <div class="controls">
+    <div class="controls" class:open={layersOpen}>
       <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
       <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
       <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
@@ -800,7 +816,20 @@
         onclick={() => (pinPanelOpen = !pinPanelOpen)}
         aria-expanded={pinPanelOpen}
       >
-        {pinPanelOpen ? "Hide Pin" : pin ? `Pin: ${pin.label}` : "Pin Address"}
+        {#if pinPanelOpen}
+          ← Map
+        {:else if pin && pinSample}
+          <span class="loc-pill-name">{pin.label}</span>
+          <span class="loc-pill-vals">
+            {pinSample.prmslHpa.toFixed(0)} hPa ·
+            {#if pinWind}{pinWind.speedKnots.toFixed(0)}kt {compassDir(pinWind.fromDeg)}{:else}—{/if} ·
+            {pinSample.rain6HrMm.toFixed(1)}mm
+          </span>
+        {:else if pin}
+          Pin: {pin.label}
+        {:else}
+          Pin Address
+        {/if}
       </button>
 
       {#if pinPanelOpen}
@@ -887,12 +916,13 @@
         {/if}
         <div class="slider-row">
           <div class="tick-track" aria-hidden="true">
-            {#each scrubberTicks as tick}
+            {#each scrubberTicks as tick, tickIdx}
               {#if tick.kind === "midnight"}
                 <button
                   type="button"
                   class="tick midnight"
                   class:snapped={snappedTick?.hour === tick.hour}
+                  class:tick-alt={tickIdx % 2 === 1}
                   style:left="{tick.pct}%"
                   onclick={() => handleTimeJump(tick.hour)}
                   title="{tick.label} 00:00 NZ"
@@ -940,10 +970,12 @@
       <span>
         © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT)
       </span>
-      <span class="sep">·</span>
-      <span>Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
-      <span class="sep">·</span>
-      <span>Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <span class="sep desktop-only">·</span>
+      <span class="desktop-only">Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
+      <span class="sep desktop-only">·</span>
+      <span class="desktop-only">Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <span class="sep mobile-only">·</span>
+      <span class="mobile-only">GFS 0.25° model</span>
       <button class="legal-btn" onclick={() => (aboutOpen = true)}>Disclaimer & Licenses</button>
     </div>
   </footer>
@@ -1538,5 +1570,168 @@
     min-width: 96px;
     text-align: right;
     color: #cbd5e1;
+  }
+
+  .layers-toggle {
+    display: none;
+    margin-left: auto;
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .layers-toggle.active {
+    background: #1d4ed8;
+    border-color: #3b82f6;
+    color: #ffffff;
+  }
+
+  .loc-pill-name {
+    color: #fdba74;
+    margin-right: 6px;
+  }
+
+  .loc-pill-vals {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    color: #cbd5e1;
+    font-weight: 500;
+  }
+
+  .mobile-only {
+    display: none;
+  }
+
+  /* Mobile-first responsive layout (< 768px) */
+  @media (max-width: 767px) {
+    .topbar {
+      position: relative;
+      padding: 6px 10px;
+      gap: 6px;
+    }
+
+    .brand {
+      width: 100%;
+      gap: 6px;
+    }
+
+    .model-pill {
+      display: none;
+    }
+
+    .layers-toggle {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .controls {
+      display: none;
+    }
+
+    .controls.open {
+      display: flex;
+      flex-wrap: wrap;
+      position: absolute;
+      top: 100%;
+      right: 10px;
+      left: 10px;
+      z-index: 30;
+      background: rgba(15, 23, 42, 0.96);
+      backdrop-filter: blur(8px);
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      gap: 10px 14px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    .pin-panel {
+      top: 8px;
+      left: 8px;
+      width: min(320px, calc(100vw - 56px));
+    }
+
+    .pin-panel.collapsed {
+      max-width: calc(100vw - 56px);
+    }
+
+    .panel-toggle {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 5px 9px;
+    }
+
+    .zoom-controls {
+      top: 8px;
+      right: 8px;
+    }
+
+    .legend {
+      bottom: 8px;
+      left: 8px;
+      right: 8px;
+      gap: 5px;
+      padding: 3px 7px;
+      font-size: 9.5px;
+      overflow-x: auto;
+      white-space: nowrap;
+      justify-content: flex-start;
+    }
+
+    .swatch i {
+      width: 9px;
+      height: 9px;
+    }
+
+    .telemetry {
+      bottom: 36px;
+      right: 8px;
+      left: 8px;
+      width: auto;
+      font-size: 10px;
+      padding: 5px 8px;
+    }
+
+    .scrubber-bar {
+      padding: 6px 10px 10px;
+      gap: 8px;
+    }
+
+    .play-btn {
+      min-width: 56px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
+    .desktop-only {
+      display: none;
+    }
+
+    .mobile-only {
+      display: inline;
+    }
+
+    .legal-bar {
+      padding: 4px 10px;
+      font-size: 10px;
+      gap: 5px;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .hour-badge {
+      display: none;
+    }
+
+    .tick.tick-alt .tick-lbl {
+      display: none;
+    }
   }
 </style>
