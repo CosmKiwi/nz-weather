@@ -419,6 +419,8 @@
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    // Paint the NZ basemap immediately so the canvas is never blank while frames load
+    redrawCanvas();
 
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
 

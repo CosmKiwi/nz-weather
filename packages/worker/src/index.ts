@@ -298,7 +298,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.1.0" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.1.1" },
         capabilities: { tools: {} },
       },
     });
@@ -428,10 +428,14 @@ export default {
         return jsonResponse({ error: "Not found" }, 404);
       }
 
-      return new Response(obj.body ?? (await obj.arrayBuffer()), {
+      const init: ResponseInit & { encodeBody?: "automatic" | "manual" } = {
         status: 200,
         headers: buildDataHeaders(key, obj),
-      });
+        // Tell Cloudflare Workers (workerd) the R2 stream is already pre-compressed
+        // so it does NOT double-gzip responses that carry Content-Encoding: gzip.
+        ...(obj.httpMetadata?.contentEncoding ? { encodeBody: "manual" } : {}),
+      };
+      return new Response(obj.body ?? (await obj.arrayBuffer()), init);
     }
 
     // 2. Edge point forecast REST API: GET /api/point?lat=-41.29&lon=174.78&hour=6

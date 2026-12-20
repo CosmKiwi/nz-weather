@@ -78,7 +78,7 @@ bun run docs:llms                                                       # Regene
 ## Release & Post-Release Validation Runbook
 
 ### Pre-Release
-1. Stamp the target version across all packages, `grib2-crop/Cargo.toml`, `PACKER_VERSION`, MCP `serverInfo.version`, and `llms.txt`:
+1. On `dev`, stamp the target version across all packages, `grib2-crop/Cargo.toml`, `PACKER_VERSION`, MCP `serverInfo.version`, and `llms.txt`:
    ```bash
    bun run bump <ver>
    ```
@@ -86,12 +86,7 @@ bun run docs:llms                                                       # Regene
    ```bash
    bun test && cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml && bun run typecheck && bun run docs:ts && bun run docs:llms
    ```
-3. Commit and tag:
-   ```bash
-   git add -A && git commit -m "chore: release v<ver>"
-   git tag v<ver>
-   git push origin main --tags
-   ```
+3. Commit to `dev`, merge `dev → main` via Pull Request, and publish a **GitHub Release** with tag `v<ver>` targeting `main` (which triggers `.github/workflows/release.yml` using Tag-as-Source-of-Truth).
 
 ### Post-Release Validation
 1. Confirm `.github/workflows/release.yml` and `.github/workflows/docs.yml` both succeeded on GitHub Actions.

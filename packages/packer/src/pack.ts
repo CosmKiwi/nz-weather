@@ -14,7 +14,7 @@ import { fetchGrib2Range, fetchIdxText, gfsObjectKey } from "./fetch.ts";
 import { parseGfsIdx, selectShortIntervalApcp, selectWeatherTargets, type IdxEntry } from "./idx.ts";
 import { convertPrmslPaToHpa, normalizeApcpTo3Hr } from "./normalize.ts";
 
-const PACKER_VERSION = "0.1.0";
+const PACKER_VERSION = "0.1.1";
 const BINARY_NAME = process.platform === "win32" ? "grib2-crop.exe" : "grib2-crop";
 const GRIB2_CROP_BIN = join(
   import.meta.dir,
