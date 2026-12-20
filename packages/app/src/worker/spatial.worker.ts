@@ -28,8 +28,8 @@ const ISOBAR_LEVELS = new Float32Array(
   Array.from({ length: 27 }, (_, i) => 948 + i * 4), // 948..1052 hPa every 4 hPa
 );
 
-// MetVUW-inspired 6-hour accumulated rainfall wash bands (mm)
-const RAIN_THRESHOLDS = new Float32Array([0.5, 2, 5, 10, 20, 50, 500]);
+// MetVUW-inspired 6-hour accumulated rainfall wash bands (mm), including 0.2-0.5 mm light showers
+const RAIN_THRESHOLDS = new Float32Array([0.2, 0.5, 2, 5, 10, 20, 50, 500]);
 
 let manifest: WeatherManifest | null = null;
 const store = new FrameStore();
