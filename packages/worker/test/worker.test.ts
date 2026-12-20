@@ -434,11 +434,12 @@ describe("nz-weather Cloudflare Worker", () => {
     );
     expect(apiRes.status).toBe(200);
 
-    // Subpath /nz-weather/ and /nz-weather/assets/app.js forward to ASSETS with prefix stripped
+    // Subpath /nz-weather/, /nz-weather/assets/app.js, and /nz-weather/og-preview.jpg forward to ASSETS with prefix stripped
     const pwaRes = await worker.fetch(new Request("https://cosm.kiwi/nz-weather/"), env);
     expect(pwaRes.status).toBe(200);
     expect(await pwaRes.text()).toContain("PWA");
     await worker.fetch(new Request("https://cosm.kiwi/nz-weather/assets/app.js"), env);
-    expect(assetRequests).toEqual(["/", "/assets/app.js"]);
+    await worker.fetch(new Request("https://cosm.kiwi/nz-weather/og-preview.jpg"), env);
+    expect(assetRequests).toEqual(["/", "/assets/app.js", "/og-preview.jpg"]);
   });
 });
