@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   buildRainSpells,
   buildWindSpells,
+  findNextFineSummary,
   formatDurationCompact,
+  spellConfidence,
   type PointTimelineSample,
 } from "../src/time/spells.ts";
 
@@ -75,5 +77,30 @@ describe("Fine/Wet and Wind spell grouping", () => {
     expect(formatDurationCompact(36)).toBe("36h");
     expect(formatDurationCompact(48)).toBe("2d");
     expect(formatDurationCompact(60)).toBe("2.5d");
+  });
+
+  test("tapers spellConfidence after Day 4 (96h) and summarizes active/next fine spells", () => {
+    expect(spellConfidence(24)).toBe(1);
+    expect(spellConfidence(96)).toBe(1);
+    expect(spellConfidence(168)).toBeLessThan(1);
+    expect(spellConfidence(240)).toBeCloseTo(0.72, 2);
+
+    const samples: PointTimelineSample[] = [
+      { hour: 0, rain3HrMm: 0, windKnots: 10 },
+      { hour: 3, rain3HrMm: 2.5, windKnots: 18 },
+      { hour: 6, rain3HrMm: 4.0, windKnots: 22 },
+      { hour: 9, rain3HrMm: 0.0, windKnots: 8 },
+      { hour: 12, rain3HrMm: 0.0, windKnots: 6 },
+    ];
+    const spells = buildRainSpells(samples, ISSUED_MS, 0, 12);
+
+    const duringWet = findNextFineSummary(spells, 3, ISSUED_MS);
+    expect(duringWet?.status).toBe("upcoming");
+    expect(duringWet?.targetHour).toBe(6);
+    expect(duringWet?.label).toContain("Next fine:");
+
+    const duringFine = findNextFineSummary(spells, 9, ISSUED_MS);
+    expect(duringFine?.status).toBe("now");
+    expect(duringFine?.label).toContain("Fine");
   });
 });

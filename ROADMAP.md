@@ -13,15 +13,21 @@
 
 ---
 
-## `v0.2.x` — Distribution, Mobile UX & Trans-Tasman Expansion (Next)
+## `v0.2.0` — Mobile UX, Natural Earth Coastline & Pan/Zoom (Ready to Ship)
 
-- [ ] **Mobile-First Layout & Touch UX:** Responsive `< 768px` layout with a clean **Map / Location** toggle or swipeable bottom sheet (keeping the map full-bleed by default instead of obscured by the pin card), collapsed `Layers` & `Perf` drawers so the telemetry HUD never overlaps the rain legend, viewport-adaptive wind-barb stride, and compact single-row topbar/footer + portrait day ticks.
+- [x] **Social Preview Cards (`v0.1.2`):** Bundled `og-preview.jpg` + Open Graph & Twitter Card meta tags served via Cloudflare Worker `[assets]`.
+- [x] **Interactive Pan & Zoom (`1×–8×`) & `ViewportState`:** Canvas2D-agnostic `ViewportState` (`centerLon`, `centerLat`, `zoom`, `widthPx`, `heightPx`) over monotonic `150°E..190°E` (ready for `@cosmkiwi/spatial-gl` in Phase 4), wheel/pinch zoom around cursor, pointer-drag pan with zero WASM recomputation, offscreen static basemap + coastline stroke cache, and zoom-adaptive wind-barb stride.
+- [x] **Higher-Resolution Natural Earth 1:10m Coastline & Place Labels (Public Domain / CC0):** Offline-compiled via `scripts/build-coastline.ts` (`cosmkiwi-spatial-core` `clipWkbToBounds`, `geometryBoundsWkb`, Visvalingam-Whyatt `simplifyWkb` with `preserveTopology: true`, Chatham Islands wrapped `lon < 0 ? lon + 360 : lon` — 22 polygons, 1,221 vertices, ~19.8 KB raw / ~6.3 KB gz) plus `scripts/build-places.ts` (45 zoom-tiered NZ & Tasman places, ~1.07 KB gz, pixel-density tiers, 3-position collision avoidance, white halo above rain wash, `Places` toggle).
+- [x] **Mobile-First `< 768px` Layout & Touch UX:** Portrait zoom-to-fit centered on NZ, full-bleed map default with live Location Pill / `← Map` toggle, collapsible `Layers` popover with persisted `localStorage` preferences, compact icon Play/Pause button, refined wind-barb hierarchy, zero-overlap rain legend & telemetry, and clean portrait day ticks.
+- [x] **Spell Ribbon Refinements (`SpellBar`):** Compact clickable **Next fine** indicator, subtle progressive confidence opacity fade for extended-range spells (Days 5–10), and active/hovered wet-spell rainfall-total summary.
+
+---
+
+## `v0.2.1` — Packer Batching, npm Packaging & Trans-Tasman Expansion (Next)
+
 - [ ] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE"]`) and add `THIRD_PARTY_NOTICES.md` matching `bun-polars` and `anz-address`.
 - [ ] **In-Memory `grib2-crop --batch` Mode:** Use `grib::from_bytes()` over stdin/stdout to eliminate ~320 per-run process spawns and temp `.grib2` disk I/O in `packages/packer`.
-- [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
-- [ ] **Higher-Resolution Coastline:** Offline pre-compile a simplified Natural Earth / LINZ NZ+Tasman coastline (~10–15 KB) using `@cosmkiwi/bun-polars` `df.simplify(..., { algorithm: "vw", preserveTopology: true })` + `df.geometryBounds()` (filtering sub-pixel islets and normalizing Chatham Islands longitudes `lon < 0 ? lon + 360 : lon`).
-- [ ] **Interactive Pan & Zoom (`1×–4×`):** Wheel/pinch zoom around cursor + pointer-drag pan in `projection.ts` with zero WASM recomputation, offscreen static basemap caching (coastline + TLAs/major catchments), and zoom-adaptive wind-barb stride.
-- [ ] **Spell Ribbon Refinements (`SpellBar`):** Highlight the *next fine spell* start time compactly, apply subtle progressive confidence/opacity fade for longer-range spells (Days 5–10), and add tap-friendly mobile spell rainfall-total summaries (keeping the strip uncluttered).
+- [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, compile Natural Earth 1:10m AU/SW Pacific coastlines, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
 
 ---
 
@@ -35,4 +41,5 @@
 - [ ] **Pressure Tendency (`ΔhPa/3h`) & Run-to-Run Model Comparison:** Compute 3-hour MSLP tendency directly from existing `CWX1` frames (zero new GRIB2 variables) and compare consecutive GFS cycles (`00Z` vs `06Z`) to surface forecast stability/drift.
 - [ ] **Expanded MCP Analytical Tools:** Add higher-level agent tools (`nz_weather_forecast_timeline`, `nz_weather_rainfall_window`, `nz_weather_compare_points`, `nz_weather_nearest_grid_point`) so AI agents can query multi-day spells and multi-city comparisons without decoding binary frames.
 - [ ] **2-m Surface Temperature, Freezing Level, Frost Windows & Terrain Adjustment:** Optional `TMP:2 m above ground` (and `HGT:0C isotherm` / `TMP:850 mb` for snow-level estimates) as a companion plane/v2 extension, plus optional lapse-rate elevation correction (`~6.5 °C / 1,000 m`) comparing actual elevation from the open **LINZ NZ DEM** against GFS's smoothed model terrain (`HGT:surface`) — unlocking a slim **frost-window indicator** in `SpellBar` for growers, explicitly labeled as *elevation-adjusted model estimates* distinct from raw grid values and station observations.
+- [ ] **Offline Broadcast & Social Video Export (`CWX1` → `ffmpeg` / Blender `EEVEE Next`):** Deterministic offline video lane reading the same `CWX1` frames to generate 1080p/4K 60 FPS forecast clips (headless 2D/2.5D via `ffmpeg`, or 3D broadcast flythroughs over LINZ DEM terrain via headless Blender `EEVEE Next` + 2D Skia/CUDA HUD compositing).
 - [ ] **`v1.0.0` Format Freeze & `CWX2` Migration Path:** Freeze `CWX1` v1.0 binary layout and `manifest.json` v1.0 schema with long-term backwards compatibility guarantees, and design self-describing `CWX2` header fields (`profileId`, `schemaId`) for future multi-region / multi-plane extensions.

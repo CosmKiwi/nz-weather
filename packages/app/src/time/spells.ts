@@ -19,7 +19,10 @@ export interface RainSpellSegment {
   readonly widthPct: number;
   readonly totalMm: number;
   readonly maxWindKnots: number;
+  /** Visual confidence opacity (1.0 for Days 0-4, gently tapering to 0.72 by Day 10). */
+  readonly confidence: number;
   readonly label: string;
+  readonly summary: string;
   readonly tooltip: string;
 }
 
@@ -31,7 +34,72 @@ export interface WindSpellSegment {
   readonly leftPct: number;
   readonly widthPct: number;
   readonly maxWindKnots: number;
+  readonly confidence: number;
   readonly tooltip: string;
+}
+
+export interface NextFineSummary {
+  readonly status: "now" | "upcoming" | "none";
+  readonly label: string;
+  readonly targetHour: number | null;
+}
+
+/**
+ * Progressive forecast confidence weight (1.0 through 96h / Day 4,
+ * gently tapering to 0.72 at 240h / Day 10 so extended-range spells
+ * never visually imply the same certainty as tomorrow).
+ */
+export function spellConfidence(midHour: number): number {
+  if (midHour <= 96) return 1;
+  const t = Math.min(1, (midHour - 96) / (240 - 96));
+  return Number((1 - t * 0.28).toFixed(2));
+}
+
+function formatCompactNzStart(ms: number): string {
+  const parts = new Intl.DateTimeFormat("en-NZ", {
+    timeZone: "Pacific/Auckland",
+    weekday: "short",
+    hour: "numeric",
+    hour12: true,
+  }).formatToParts(new Date(ms));
+  const wd = parts.find((p) => p.type === "weekday")?.value ?? "";
+  const hr = parts.find((p) => p.type === "hour")?.value ?? "";
+  const dp = (parts.find((p) => p.type === "dayPeriod")?.value ?? "").toLowerCase().replace(/\./g, "");
+  return `${wd} ${hr}${dp}`.trim();
+}
+
+/**
+ * Summarizes the active or next upcoming fine spell relative to `currentHour`.
+ */
+export function findNextFineSummary(
+  rainSpells: readonly RainSpellSegment[],
+  currentHour: number,
+  issuedAtMs: number,
+): NextFineSummary | null {
+  if (rainSpells.length === 0) return null;
+  const active = rainSpells.find((s) => currentHour >= s.startHour && currentHour <= s.endHour);
+  if (active && active.kind === "fine") {
+    const rem = Math.max(3, active.endHour - currentHour);
+    return {
+      status: "now",
+      label: `Fine · ${formatDurationCompact(rem)} left`,
+      targetHour: active.startHour,
+    };
+  }
+  const upcoming = rainSpells.find((s) => s.kind === "fine" && s.startHour > currentHour);
+  if (upcoming) {
+    const when = formatCompactNzStart(issuedAtMs + upcoming.startHour * 3600_000);
+    return {
+      status: "upcoming",
+      label: `Next fine: ${when} (${formatDurationCompact(upcoming.durationHours)})`,
+      targetHour: upcoming.startHour,
+    };
+  }
+  return {
+    status: "none",
+    label: "Wet through window",
+    targetHour: null,
+  };
 }
 
 export const WET_THRESHOLD_MM_3HR = 0.5;
@@ -118,10 +186,16 @@ export function buildRainSpells(
     const label = kind === "fine" ? `Fine ${durStr}` : `Wet ${durStr}`;
     const startStr = formatNzTime(issuedAtMs + startHour * 3600_000);
     const endStr = formatNzTime(issuedAtMs + endHour * 3600_000);
+    const confidence = spellConfidence((startHour + endHour) * 0.5);
+    const rangeNote = confidence < 0.9 ? " · extended range" : "";
+    const summary =
+      kind === "fine"
+        ? `Fine ${durStr} · max ${Math.round(maxWind)} kt${rangeNote}`
+        : `Wet ${durStr} · ${totalMm.toFixed(1)} mm total · max ${Math.round(maxWind)} kt${rangeNote}`;
     const tooltip =
       kind === "fine"
-        ? `Fine spell (${durStr}): ${startStr} → ${endStr} · max wind ${Math.round(maxWind)} kt`
-        : `Wet spell (${durStr}, ${peakIntensity}): ${startStr} → ${endStr} · ${totalMm.toFixed(1)} mm total · max wind ${Math.round(maxWind)} kt`;
+        ? `Fine spell (${durStr}): ${startStr} → ${endStr} · max wind ${Math.round(maxWind)} kt${rangeNote}`
+        : `Wet spell (${durStr}, ${peakIntensity}): ${startStr} → ${endStr} · ${totalMm.toFixed(1)} mm total · max wind ${Math.round(maxWind)} kt${rangeNote}`;
 
     segments.push({
       kind,
@@ -133,7 +207,9 @@ export function buildRainSpells(
       widthPct,
       totalMm,
       maxWindKnots: maxWind,
+      confidence,
       label,
+      summary,
       tooltip,
     });
 
@@ -190,6 +266,7 @@ export function buildWindSpells(
       leftPct,
       widthPct,
       maxWindKnots: maxWind,
+      confidence: spellConfidence((startHour + endHour) * 0.5),
       tooltip: `${windBandLabel(band)} for ${durStr}: ${startStr} → ${endStr} (peak ${Math.round(maxWind)} kt)`,
     });
 

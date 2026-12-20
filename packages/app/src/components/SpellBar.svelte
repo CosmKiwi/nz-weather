@@ -2,7 +2,9 @@
   import {
     buildRainSpells,
     buildWindSpells,
+    findNextFineSummary,
     type PointTimelineSample,
+    type RainSpellSegment,
   } from "../time/spells.ts";
 
   interface Props {
@@ -19,6 +21,13 @@
 
   let rainSpells = $derived(buildRainSpells(samples, issuedAtMs, minHour, maxHour));
   let windSpells = $derived(buildWindSpells(samples, issuedAtMs, minHour, maxHour));
+  let nextFine = $derived(findNextFineSummary(rainSpells, hourFloat, issuedAtMs));
+  let hoveredSeg = $state<RainSpellSegment | null>(null);
+
+  let activeSeg = $derived.by(() => {
+    if (hoveredSeg) return hoveredSeg;
+    return rainSpells.find((s) => hourFloat >= s.startHour && hourFloat <= s.endHour) ?? null;
+  });
 
   let playheadPct = $derived.by(() => {
     if (maxHour <= minHour) return 0;
@@ -29,7 +38,26 @@
 {#if rainSpells.length > 0}
   <div class="spell-container" aria-label="Fine, wet, and wind spell timeline for {pinLabel}">
     <div class="spell-header">
-      <span class="spell-loc">{pinLabel}</span>
+      <div class="spell-left">
+        <span class="spell-loc">{pinLabel}</span>
+        {#if hoveredSeg}
+          <span class="spell-detail" class:wet={hoveredSeg.kind === "wet"}>{hoveredSeg.summary}</span>
+        {:else if activeSeg && activeSeg.kind === "wet"}
+          <span class="spell-detail wet">{activeSeg.summary}</span>
+          {#if nextFine && nextFine.status === "upcoming" && nextFine.targetHour !== null}
+            <button
+              type="button"
+              class="next-fine-btn"
+              onclick={() => onJump(nextFine.targetHour!)}
+              title="Jump to start of next fine spell"
+            >
+              {nextFine.label}
+            </button>
+          {/if}
+        {:else if nextFine}
+          <span class="next-fine-tag" class:is-now={nextFine.status === "now"}>{nextFine.label}</span>
+        {/if}
+      </div>
       <span class="spell-key">
         <i class="dot fine"></i>Fine
         <i class="dot light"></i>Light
@@ -50,7 +78,12 @@
             class="seg rain {seg.intensity}"
             style:left="{seg.leftPct}%"
             style:width="{seg.widthPct}%"
+            style:opacity={seg.confidence}
             title={seg.tooltip}
+            onmouseenter={() => (hoveredSeg = seg)}
+            onmouseleave={() => {
+              if (hoveredSeg === seg) hoveredSeg = null;
+            }}
             onclick={() => onJump(seg.startHour)}
           >
             {#if seg.widthPct >= 7.5}
@@ -68,6 +101,7 @@
             class="seg wind {w.band}"
             style:left="{w.leftPct}%"
             style:width="{w.widthPct}%"
+            style:opacity={w.confidence}
             title={w.tooltip}
             onclick={() => onJump(w.startHour)}
           ></button>
@@ -94,7 +128,16 @@
     gap: 8px;
     font-size: 10px;
     color: #94a3b8;
-    line-height: 1;
+    line-height: 1.2;
+    min-width: 0;
+  }
+
+  .spell-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .spell-loc {
@@ -103,6 +146,50 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    flex-shrink: 1;
+  }
+
+  .next-fine-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .next-fine-tag.is-now {
+    color: #6ee7b7;
+  }
+
+  .next-fine-btn {
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: 999px;
+    padding: 0 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .next-fine-btn:hover {
+    background: rgba(16, 185, 129, 0.28);
+  }
+
+  .spell-detail {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    color: #cbd5e1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .spell-detail.wet {
+    color: #93c5fd;
   }
 
   .spell-key {
@@ -216,5 +303,15 @@
     transform: translateX(-50%);
     pointer-events: none;
     box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
+  }
+
+  @media (max-width: 640px) {
+    .spell-container {
+      margin: 0 2px 4px;
+    }
+
+    .spell-key {
+      display: none;
+    }
   }
 </style>

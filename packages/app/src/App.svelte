@@ -5,7 +5,15 @@
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
-  import type { MapProjection } from "./map/projection.ts";
+  import {
+    clampViewport,
+    createDefaultViewport,
+    effectiveWindStride,
+    panViewport,
+    zoomViewportAt,
+    type MapProjection,
+    type ViewportState,
+  } from "./map/projection.ts";
   import { renderSynopticCanvas } from "./map/renderer.ts";
   import {
     getNowHourFloat,
@@ -33,12 +41,43 @@
   let hourFloat = $state<number>(6);
   let playing = $state<boolean>(false);
 
-  let showRain = $state<boolean>(true);
-  let showIsobars = $state<boolean>(true);
-  let showWind = $state<boolean>(true);
-  let windStride = $state<number>(5);
-  let showTelemetry = $state<boolean>(true);
-  let pinPanelOpen = $state<boolean>(true);
+  const initialMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const LAYER_PREFS_KEY = "nz-weather:layers-v1";
+
+  interface LayerPrefs {
+    showRain?: boolean;
+    showIsobars?: boolean;
+    showWind?: boolean;
+    showPlaces?: boolean;
+    showTelemetry?: boolean;
+    windStride?: number;
+  }
+
+  function loadLayerPrefs(): LayerPrefs {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LAYER_PREFS_KEY) : null;
+      return raw ? (JSON.parse(raw) as LayerPrefs) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  const savedPrefs = loadLayerPrefs();
+
+  let showRain = $state<boolean>(savedPrefs.showRain ?? true);
+  let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
+  let showWind = $state<boolean>(savedPrefs.showWind ?? true);
+  let showPlaces = $state<boolean>(savedPrefs.showPlaces ?? true);
+  let windStride = $state<number>(
+    typeof savedPrefs.windStride === "number" && savedPrefs.windStride >= 3 && savedPrefs.windStride <= 8
+      ? savedPrefs.windStride
+      : initialMobile
+        ? 7
+        : 5,
+  );
+  let showTelemetry = $state<boolean>(savedPrefs.showTelemetry ?? !initialMobile);
+  let pinPanelOpen = $state<boolean>(!initialMobile);
+  let layersOpen = $state<boolean>(false);
   let aboutOpen = $state<boolean>(false);
   let timeJumpOpen = $state<boolean>(false);
 
@@ -59,6 +98,22 @@
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let lastProjection: MapProjection | null = null;
+  let viewport = $state<ViewportState | null>(null);
+  let isPanning = $state<boolean>(false);
+
+  let zoomLevel = $derived(viewport?.zoom ?? 1);
+  let adaptiveWindStride = $derived(effectiveWindStride(windStride, zoomLevel));
+
+  // Pointer/touch gesture tracking (pan + two-finger pinch zoom)
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let dragPointerId: number | null = null;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragMoved = false;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+  let lastPinchMidX = 0;
+  let lastPinchMidY = 0;
 
   let worker: Worker | null = null;
   let nextReqId = 1;
@@ -268,31 +323,44 @@
       showIsobars,
       showRain,
       showWind,
-      windStride,
+      windStride: adaptiveWindStride,
       pin: pin ? { lon: pin.lon, lat: pin.lat } : null,
     };
     worker.postMessage(req);
   }
 
+  function ensureViewport(): ViewportState | null {
+    if (!canvasEl || !manifest) return null;
+    const rect = canvasEl.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    if (!viewport) {
+      viewport = createDefaultViewport(manifest.grid, w, h);
+    } else if (viewport.widthPx !== w || viewport.heightPx !== h) {
+      viewport = clampViewport(manifest.grid, { ...viewport, widthPx: w, heightPx: h });
+    }
+    return viewport;
+  }
+
   function redrawCanvas() {
     if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
     const res = renderSynopticCanvas(canvasEl, {
       grid: manifest.grid,
+      viewport: vp,
       isolines,
       rainBands,
       windBarbs,
       centers,
+      showPlaces,
       pin,
     });
     drawMs = res.drawMs;
     lastProjection = res.projection;
   }
 
-  function handleCanvasClick(event: MouseEvent) {
-    if (!canvasEl || !lastProjection) return;
-    const rect = canvasEl.getBoundingClientRect();
-    const px = event.clientX - rect.left;
-    const py = event.clientY - rect.top;
+  function pinAtCanvasPoint(px: number, py: number) {
+    if (!lastProjection) return;
     const [lon, lat] = lastProjection.unproject(px, py);
     if (
       lon < lastProjection.lonMin ||
@@ -306,6 +374,143 @@
     pin = { lon, lat, label: `${Math.abs(lat).toFixed(2)}°S, ${displayLon}` };
     requestCompute();
     requestTimelineSample();
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (!canvasEl || !manifest) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    canvasEl.setPointerCapture(event.pointerId);
+    const rect = canvasEl.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    activePointers.set(event.pointerId, { x, y });
+
+    if (activePointers.size === 1) {
+      dragPointerId = event.pointerId;
+      dragStartX = x;
+      dragStartY = y;
+      dragMoved = false;
+    } else if (activePointers.size === 2) {
+      // Transition to two-finger pinch zoom
+      dragPointerId = null;
+      dragMoved = true;
+      const pts = [...activePointers.values()];
+      pinchStartDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+      pinchStartZoom = ensureViewport()?.zoom ?? 1;
+      lastPinchMidX = (pts[0]!.x + pts[1]!.x) * 0.5;
+      lastPinchMidY = (pts[0]!.y + pts[1]!.y) * 0.5;
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (!canvasEl || !manifest || !activePointers.has(event.pointerId)) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const prev = activePointers.get(event.pointerId)!;
+    activePointers.set(event.pointerId, { x, y });
+
+    if (activePointers.size === 2) {
+      const vp = ensureViewport();
+      if (!vp || pinchStartDist < 1) return;
+      const pts = [...activePointers.values()];
+      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+      const midX = (pts[0]!.x + pts[1]!.x) * 0.5;
+      const midY = (pts[0]!.y + pts[1]!.y) * 0.5;
+      const nextZoom = pinchStartZoom * (dist / pinchStartDist);
+      let nextVp = panViewport(manifest.grid, vp, midX - lastPinchMidX, midY - lastPinchMidY);
+      nextVp = zoomViewportAt(manifest.grid, nextVp, midX, midY, nextZoom);
+      viewport = nextVp;
+      lastPinchMidX = midX;
+      lastPinchMidY = midY;
+      redrawCanvas();
+      return;
+    }
+
+    if (event.pointerId === dragPointerId) {
+      const totalDist = Math.hypot(x - dragStartX, y - dragStartY);
+      if (totalDist > 5) {
+        dragMoved = true;
+        isPanning = true;
+      }
+      if (dragMoved) {
+        const vp = ensureViewport();
+        if (vp && vp.zoom > 1) {
+          viewport = panViewport(manifest.grid, vp, x - prev.x, y - prev.y);
+          redrawCanvas();
+        }
+      }
+    }
+  }
+
+  function handlePointerUp(event: PointerEvent) {
+    if (!canvasEl) return;
+    if (canvasEl.hasPointerCapture(event.pointerId)) {
+      canvasEl.releasePointerCapture(event.pointerId);
+    }
+    const wasSingleTap =
+      event.pointerId === dragPointerId && !dragMoved && activePointers.size === 1;
+    const pt = activePointers.get(event.pointerId);
+    activePointers.delete(event.pointerId);
+
+    if (activePointers.size === 0) {
+      dragPointerId = null;
+      isPanning = false;
+      if (wasSingleTap && pt) {
+        pinAtCanvasPoint(pt.x, pt.y);
+      }
+    } else if (activePointers.size === 1) {
+      // One finger lifted from pinch -> cleanly resume single-pointer tracking without pinning
+      const [remainingId, remainingPt] = [...activePointers.entries()][0]!;
+      dragPointerId = remainingId;
+      dragStartX = remainingPt.x;
+      dragStartY = remainingPt.y;
+      dragMoved = true;
+    }
+  }
+
+  function handleWheel(event: WheelEvent) {
+    if (!canvasEl || !manifest) return;
+    event.preventDefault();
+    const vp = ensureViewport();
+    if (!vp) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const factor = Math.exp(-event.deltaY * 0.0018);
+    viewport = zoomViewportAt(manifest.grid, vp, px, py, vp.zoom * factor);
+    redrawCanvas();
+  }
+
+  function handleDblClick(event: MouseEvent) {
+    if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
+    if (!vp) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const targetZoom = vp.zoom >= 7.5 ? 1 : Math.min(8, vp.zoom * 1.6);
+    viewport = zoomViewportAt(manifest.grid, vp, px, py, targetZoom);
+    redrawCanvas();
+  }
+
+  function zoomByStep(factor: number) {
+    if (!canvasEl || !manifest) return;
+    const vp = ensureViewport();
+    if (!vp) return;
+    viewport = zoomViewportAt(manifest.grid, vp, vp.widthPx * 0.5, vp.heightPx * 0.5, vp.zoom * factor);
+    redrawCanvas();
+  }
+
+  function resetZoom() {
+    if (!canvasEl || !manifest) return;
+    const rect = canvasEl.getBoundingClientRect();
+    viewport = createDefaultViewport(
+      manifest.grid,
+      Math.max(1, Math.floor(rect.width)),
+      Math.max(1, Math.floor(rect.height)),
+    );
+    redrawCanvas();
   }
 
   function handleAddressSelect(addr: ResolvedAddress) {
@@ -355,17 +560,44 @@
   }
 
   $effect(() => {
-    // React to layer/stride/slider changes
+    // React to layer/stride/slider changes (adaptiveWindStride only steps at discrete zoom thresholds)
     void showRain;
     void showIsobars;
     void showWind;
-    void windStride;
+    void adaptiveWindStride;
     void hourFloat;
     requestCompute();
   });
 
+  $effect(() => {
+    void showPlaces;
+    redrawCanvas();
+  });
+
+  $effect(() => {
+    try {
+      localStorage.setItem(
+        LAYER_PREFS_KEY,
+        JSON.stringify({
+          showRain,
+          showIsobars,
+          showWind,
+          showPlaces,
+          showTelemetry,
+          windStride,
+        }),
+      );
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
+  });
+
   function handleKeyDown(event: KeyboardEvent) {
     if (event.code === "Escape") {
+      if (layersOpen) {
+        layersOpen = false;
+        return;
+      }
       if (timeJumpOpen) {
         timeJumpOpen = false;
         return;
@@ -566,11 +798,20 @@
     <div class="brand">
       <strong>NZ Weather</strong>
       {#if manifest}
-        <span class="pill">{manifest.source.model} · {manifest.runId}</span>
+        <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
         <span class="pill" class:stale={isStale}>
-          {isStale ? "Stale run (>12h)" : "Fresh run"}
+          {isStale ? "Stale (>12h)" : "Fresh"}
         </span>
       {/if}
+      <button
+        type="button"
+        class="layers-toggle"
+        class:active={layersOpen}
+        onclick={() => (layersOpen = !layersOpen)}
+        aria-expanded={layersOpen}
+      >
+        Layers
+      </button>
     </div>
 
     <TimeJump
@@ -581,10 +822,11 @@
       onJump={handleTimeJump}
     />
 
-    <div class="controls">
+    <div class="controls" class:open={layersOpen}>
       <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
       <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
       <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
+      <label><input type="checkbox" bind:checked={showPlaces} /> Places</label>
       <label class="stride">
         Stride
         <input type="range" min="3" max="8" step="1" bind:value={windStride} />
@@ -598,15 +840,51 @@
       <div class="error-banner">{errorMsg}</div>
     {/if}
 
-    <canvas bind:this={canvasEl} class="synoptic-canvas" onclick={handleCanvasClick}></canvas>
+    <canvas
+      bind:this={canvasEl}
+      class="synoptic-canvas"
+      class:panning={isPanning}
+      class:zoomed={zoomLevel > 1}
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={handlePointerUp}
+      onpointercancel={handlePointerUp}
+      onwheel={handleWheel}
+      ondblclick={handleDblClick}
+    ></canvas>
+
+    <div class="zoom-controls" aria-label="Map zoom controls">
+      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1.4)} disabled={zoomLevel >= 8} title="Zoom in">+</button>
+      <button type="button" class="zoom-btn" onclick={() => zoomByStep(1 / 1.4)} disabled={zoomLevel <= 1} title="Zoom out">−</button>
+      {#if zoomLevel > 1.01}
+        <button type="button" class="zoom-btn zoom-reset" onclick={resetZoom} title="Reset zoom">
+          {zoomLevel.toFixed(1)}× ↺
+        </button>
+      {/if}
+    </div>
 
     <aside class="pin-panel" class:collapsed={!pinPanelOpen}>
       <button
         class="panel-toggle"
         onclick={() => (pinPanelOpen = !pinPanelOpen)}
         aria-expanded={pinPanelOpen}
+        title={pinPanelOpen ? "Hide location panel" : "Tap to search NZ address or view details"}
       >
-        {pinPanelOpen ? "Hide Pin" : pin ? `Pin: ${pin.label}` : "Pin Address"}
+        {#if pinPanelOpen}
+          ← Map
+        {:else if pin && pinSample}
+          <span class="loc-pill-name">{pin.label}</span>
+          <span class="loc-pill-vals">
+            {pinSample.prmslHpa.toFixed(0)} hPa ·
+            {#if pinWind}{pinWind.speedKnots.toFixed(0)}kt {compassDir(pinWind.fromDeg)}{:else}—{/if} ·
+            {pinSample.rain6HrMm.toFixed(1)}mm
+          </span>
+          <span class="loc-pill-chev" aria-hidden="true">▾</span>
+        {:else if pin}
+          Pin: {pin.label} <span class="loc-pill-chev" aria-hidden="true">▾</span>
+        {:else}
+          Pin Address <span class="loc-pill-chev" aria-hidden="true">▾</span>
+        {/if}
       </button>
 
       {#if pinPanelOpen}
@@ -652,10 +930,10 @@
     </aside>
 
     <div class="legend">
-      <span class="legend-title">6h Rain</span>
+      <span class="legend-title">6h Rain<span class="legend-unit"> (mm)</span></span>
       {#each RAIN_BAND_PALETTE as band}
         <span class="swatch">
-          <i style:background={band.color}></i>{band.label}
+          <i style:background={band.color}></i><span class="swatch-full">{band.label}</span><span class="swatch-short">{band.label.replace(" mm", "")}</span>
         </span>
       {/each}
     </div>
@@ -676,8 +954,22 @@
 
   <footer class="bottom-chrome">
     <div class="scrubber-bar">
-      <button class="play-btn" onclick={togglePlay}>
-        {playing ? "Pause" : "Play"}
+      <button
+        class="play-btn"
+        onclick={togglePlay}
+        aria-label={playing ? "Pause forecast playback" : "Play forecast playback"}
+        title={playing ? "Pause (Space)" : "Play (Space)"}
+      >
+        {#if playing}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <rect x="3" y="2.5" width="3.8" height="11" rx="1" />
+            <rect x="9.2" y="2.5" width="3.8" height="11" rx="1" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M4 2.5a.8.8 0 0 1 1.22-.68l8.6 5.5a.8.8 0 0 1 0 1.36l-8.6 5.5A.8.8 0 0 1 4 13.5v-11Z" />
+          </svg>
+        {/if}
       </button>
       <div class="scrubber-wrap">
         {#if manifest && pin && timelineSamples.length >= 2}
@@ -693,12 +985,13 @@
         {/if}
         <div class="slider-row">
           <div class="tick-track" aria-hidden="true">
-            {#each scrubberTicks as tick}
+            {#each scrubberTicks as tick, tickIdx}
               {#if tick.kind === "midnight"}
                 <button
                   type="button"
                   class="tick midnight"
                   class:snapped={snappedTick?.hour === tick.hour}
+                  class:tick-alt={tickIdx % 2 === 1}
                   style:left="{tick.pct}%"
                   onclick={() => handleTimeJump(tick.hour)}
                   title="{tick.label} 00:00 NZ"
@@ -746,10 +1039,12 @@
       <span>
         © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT)
       </span>
-      <span class="sep">·</span>
-      <span>Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
-      <span class="sep">·</span>
-      <span>Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <span class="sep desktop-only">·</span>
+      <span class="desktop-only">Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
+      <span class="sep desktop-only">·</span>
+      <span class="desktop-only">Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <span class="sep mobile-only">·</span>
+      <span class="mobile-only">GFS 0.25° model</span>
       <button class="legal-btn" onclick={() => (aboutOpen = true)}>Disclaimer & Licenses</button>
     </div>
   </footer>
@@ -793,6 +1088,11 @@
                 <a href="https://github.com/CosmKiwi/anz-address" target="_blank" rel="noopener noreferrer">@cosmkiwi/anz-address</a>.
                 Contains data sourced from the LINZ Data Service licensed for reuse under
                 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+              </li>
+              <li>
+                <strong>Basemap Coastline &amp; Place Labels:</strong> Made with
+                <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
+                1:10m Land &amp; Populated Places (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
               </li>
             </ul>
           </section>
@@ -881,6 +1181,56 @@
     height: 100%;
     display: block;
     cursor: crosshair;
+    touch-action: none;
+  }
+
+  .synoptic-canvas.zoomed {
+    cursor: grab;
+  }
+
+  .synoptic-canvas.panning {
+    cursor: grabbing;
+  }
+
+  .zoom-controls {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .zoom-btn {
+    min-width: 30px;
+    height: 30px;
+    padding: 0 6px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zoom-btn:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.96);
+    border-color: rgba(148, 163, 184, 0.5);
+  }
+
+  .zoom-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .zoom-reset {
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #93c5fd;
   }
 
   .error-banner {
@@ -1004,6 +1354,11 @@
     height: 11px;
     border-radius: 2px;
     border: 1px solid rgba(15, 23, 42, 0.2);
+  }
+
+  .legend-unit,
+  .swatch-short {
+    display: none;
   }
 
   .telemetry {
@@ -1168,10 +1523,15 @@
     color: #fff;
     border: none;
     border-radius: 6px;
-    padding: 6px 14px;
-    font-weight: 600;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
-    min-width: 68px;
+    flex-shrink: 0;
   }
 
   .play-btn:hover {
@@ -1181,6 +1541,7 @@
   .scrubber-wrap {
     position: relative;
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -1289,5 +1650,189 @@
     min-width: 96px;
     text-align: right;
     color: #cbd5e1;
+  }
+
+  .layers-toggle {
+    display: none;
+    margin-left: auto;
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .layers-toggle.active {
+    background: #1d4ed8;
+    border-color: #3b82f6;
+    color: #ffffff;
+  }
+
+  .loc-pill-name {
+    color: #fdba74;
+    margin-right: 6px;
+  }
+
+  .loc-pill-vals {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    color: #cbd5e1;
+    font-weight: 500;
+  }
+
+  .loc-pill-chev {
+    margin-left: 5px;
+    color: #94a3b8;
+    font-size: 10px;
+  }
+
+  .mobile-only {
+    display: none;
+  }
+
+  /* Mobile-first responsive layout (< 768px) */
+  @media (max-width: 767px) {
+    .topbar {
+      position: relative;
+      padding: 6px 10px;
+      gap: 6px;
+    }
+
+    .brand {
+      width: 100%;
+      gap: 6px;
+    }
+
+    .model-pill {
+      display: none;
+    }
+
+    .layers-toggle {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .controls {
+      display: none;
+    }
+
+    .controls.open {
+      display: flex;
+      flex-wrap: wrap;
+      position: absolute;
+      top: 100%;
+      right: 10px;
+      left: 10px;
+      z-index: 30;
+      background: rgba(15, 23, 42, 0.96);
+      backdrop-filter: blur(8px);
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      gap: 10px 14px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    .pin-panel {
+      top: 8px;
+      left: 8px;
+      width: min(320px, calc(100vw - 56px));
+    }
+
+    .pin-panel.collapsed {
+      max-width: calc(100vw - 56px);
+    }
+
+    .panel-toggle {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 5px 9px;
+    }
+
+    .zoom-controls {
+      top: 8px;
+      right: 8px;
+    }
+
+    .legend {
+      bottom: 8px;
+      left: 8px;
+      right: 8px;
+      gap: 5px;
+      padding: 4px 7px;
+      font-size: 9.5px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      white-space: nowrap;
+      justify-content: space-between;
+    }
+
+    .legend::-webkit-scrollbar {
+      display: none;
+    }
+
+    .legend-unit,
+    .swatch-short {
+      display: inline;
+    }
+
+    .swatch-full {
+      display: none;
+    }
+
+    .swatch i {
+      width: 8px;
+      height: 8px;
+    }
+
+    .telemetry {
+      bottom: 36px;
+      right: 8px;
+      left: 8px;
+      width: auto;
+      font-size: 10px;
+      padding: 5px 8px;
+    }
+
+    .scrubber-bar {
+      padding: 6px 10px 10px;
+      gap: 8px;
+    }
+
+    .play-btn {
+      width: 38px;
+      height: 38px;
+      min-width: 38px;
+      padding: 0;
+    }
+
+    .desktop-only {
+      display: none;
+    }
+
+    .mobile-only {
+      display: inline;
+    }
+
+    .legal-bar {
+      padding: 4px 10px;
+      font-size: 10px;
+      gap: 5px;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .hour-badge {
+      display: none;
+    }
+
+    .tick.tick-alt .tick-lbl {
+      display: none;
+    }
   }
 </style>
