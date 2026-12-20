@@ -1,4 +1,5 @@
 import {
+  assertCWX1GridDimensions,
   combinePrecip6Hr,
   decodeCWX1,
   windFromUV,
@@ -202,6 +203,7 @@ async function queryPointForecast(
     return { error: `Frame ${nearest.path} not found in R2`, status: 404 as const };
   }
   const frame = decodeCWX1(await readRawFrameBytes(frameObj), manifest.variables);
+  assertCWX1GridDimensions(frame.header, manifest.grid);
 
   let rain6HrPlane = frame.apcp;
   const prevEntry = manifest.frames.find((f) => f.hour === nearest!.hour - 3);
@@ -209,6 +211,7 @@ async function queryPointForecast(
     const prevObj = await bucket.get(`data/${prevEntry.path}`);
     if (prevObj) {
       const prevFrame = decodeCWX1(await readRawFrameBytes(prevObj), manifest.variables);
+      assertCWX1GridDimensions(prevFrame.header, manifest.grid);
       rain6HrPlane = combinePrecip6Hr(prevFrame.apcp, frame.apcp);
     }
   }
@@ -237,7 +240,9 @@ async function queryPointForecast(
       expiresAt: manifest.expiresAt,
       stale: Date.now() > Date.parse(manifest.expiresAt),
       forecastHour: nearest.hour,
+      requestedHour,
       validAt: nearest.validAt,
+      interpolation: "bilinear",
       coordinate: { lat, lon },
       estimate: {
         prmslHpa: Number(prmslHpa.toFixed(1)),
@@ -262,7 +267,7 @@ const MCP_TOOLS = [
   {
     name: "nz_weather_point_forecast",
     description:
-      "Returns a bilinearly interpolated 0.25deg GFS model grid estimate (MSLP hPa, 10m wind knots/direction, 3-hr & 6-hr rainfall mm) for any NZ/Tasman coordinate.",
+      "Returns a bilinearly interpolated 0.25deg GFS model grid estimate (MSLP hPa, 10m wind knots/direction, 3-hr & 6-hr rainfall mm) for any NZ/Tasman coordinate. Requested hour snaps to the nearest available 3-hour forecast frame.",
     inputSchema: {
       type: "object",
       required: ["lat", "lon"],

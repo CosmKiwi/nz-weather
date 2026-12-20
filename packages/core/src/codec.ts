@@ -5,6 +5,8 @@ export const CWX1_HEADER_BYTES = 32;
 export const CWX1_MAGIC = "CWX1" as const;
 export const CWX1_VERSION = 1;
 export const CWX1_FLAG_MISSING_SENTINELS = 0x0001;
+/** Maximum allowed cells per CWX1 frame (16M cells = 128 MB for 4x16-bit planes). */
+export const CWX1_MAX_CELLS = 16_777_216;
 
 const MAGIC_BYTES = [0x43, 0x57, 0x58, 0x31] as const; // "CWX1"
 
@@ -26,7 +28,19 @@ export function expectedCWX1ByteLength(width: number, height: number, varCount =
 
 export function encodeCWX1(input: EncodeCWX1Input): Uint8Array {
   const { width, height, forecastHour, prmsl, u10, v10, apcp } = input;
+  if (!Number.isInteger(width) || width <= 0 || width > 0xffff) {
+    throw new RangeError(`CWX1 invalid width: ${width} (must be integer 1..65535)`);
+  }
+  if (!Number.isInteger(height) || height <= 0 || height > 0xffff) {
+    throw new RangeError(`CWX1 invalid height: ${height} (must be integer 1..65535)`);
+  }
+  if (!Number.isInteger(forecastHour) || forecastHour < 0 || forecastHour > 0xffff) {
+    throw new RangeError(`CWX1 invalid forecastHour: ${forecastHour} (must be integer 0..65535)`);
+  }
   const cellCount = width * height;
+  if (cellCount > CWX1_MAX_CELLS) {
+    throw new RangeError(`CWX1 cell count ${cellCount} exceeds maximum ${CWX1_MAX_CELLS}`);
+  }
   if (
     prmsl.length !== cellCount ||
     u10.length !== cellCount ||
@@ -40,6 +54,10 @@ export function encodeCWX1(input: EncodeCWX1Input): Uint8Array {
 
   const varCount = STANDARD_VARIABLES.length;
   const flags = input.flags ?? CWX1_FLAG_MISSING_SENTINELS;
+  if ((flags & ~CWX1_FLAG_MISSING_SENTINELS) !== 0) {
+    throw new RangeError(`CWX1 reserved flag bits must be zero (got 0x${flags.toString(16)})`);
+  }
+  const allowMissing = (flags & CWX1_FLAG_MISSING_SENTINELS) !== 0;
   const validEpochSec =
     typeof input.validEpochSec === "bigint"
       ? input.validEpochSec
@@ -75,6 +93,11 @@ export function encodeCWX1(input: EncodeCWX1Input): Uint8Array {
         const v = src[i]!;
         let q: number;
         if (!Number.isFinite(v)) {
+          if (!allowMissing) {
+            throw new RangeError(
+              `CWX1 non-finite value in plane "${spec.name}" at cell ${i} requires CWX1_FLAG_MISSING_SENTINELS`,
+            );
+          }
           q = spec.missing;
         } else {
           const rounded = Math.round(v * invScale);
@@ -88,6 +111,11 @@ export function encodeCWX1(input: EncodeCWX1Input): Uint8Array {
         const v = src[i]!;
         let q: number;
         if (!Number.isFinite(v)) {
+          if (!allowMissing) {
+            throw new RangeError(
+              `CWX1 non-finite value in plane "${spec.name}" at cell ${i} requires CWX1_FLAG_MISSING_SENTINELS`,
+            );
+          }
           q = spec.missing;
         } else {
           const rounded = Math.round(v * invScale);
@@ -126,11 +154,25 @@ export function decodeCWX1Header(bytes: Uint8Array | ArrayBuffer): CWX1Header {
   }
 
   const flags = view.getUint16(6, true);
+  if ((flags & ~CWX1_FLAG_MISSING_SENTINELS) !== 0) {
+    throw new Error(`CWX1 reserved flag bits must be zero (got 0x${flags.toString(16)})`);
+  }
   const width = view.getUint16(8, true);
   const height = view.getUint16(10, true);
+  if (width === 0 || height === 0) {
+    throw new RangeError(`CWX1 invalid grid dimensions: ${width}x${height}`);
+  }
+  if (width * height > CWX1_MAX_CELLS) {
+    throw new RangeError(`CWX1 cell count ${width * height} exceeds maximum ${CWX1_MAX_CELLS}`);
+  }
   const forecastHour = view.getUint16(12, true);
   const varCount = view.getUint16(14, true);
   const validEpochSec = view.getBigInt64(16, true);
+  for (let b = 24; b < CWX1_HEADER_BYTES; b++) {
+    if (view.getUint8(b) !== 0) {
+      throw new Error(`CWX1 reserved header byte ${b} must be zero`);
+    }
+  }
 
   return {
     magic: CWX1_MAGIC,
@@ -142,6 +184,20 @@ export function decodeCWX1Header(bytes: Uint8Array | ArrayBuffer): CWX1Header {
     varCount,
     validEpochSec,
   };
+}
+
+/**
+ * Validates that a decoded CWX1 header matches an expected region grid's dimensions.
+ */
+export function assertCWX1GridDimensions(
+  header: CWX1Header,
+  expected: { readonly width: number; readonly height: number },
+): void {
+  if (header.width !== expected.width || header.height !== expected.height) {
+    throw new RangeError(
+      `CWX1 grid dimension mismatch: header has ${header.width}x${header.height}, expected ${expected.width}x${expected.height}`,
+    );
+  }
 }
 
 export function decodeCWX1(

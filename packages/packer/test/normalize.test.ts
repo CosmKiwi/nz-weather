@@ -24,12 +24,34 @@ describe("normalizeApcpTo3Hr", () => {
   test("6-hour interval subtracts prior 3-hour accumulation, clamps tiny negative rounding to 0, and propagates NaN", () => {
     const prev3Hr = new Float32Array([2.5, 5.0, 1.0, Number.NaN, 3.0]);
     const curr6Hr = new Float32Array([6.2, 4.9999, 1.0, 4.0, Number.NaN]);
-    const out = normalizeApcpTo3Hr(curr6Hr, prev3Hr, 6);
+    let anomalyReported = false;
+    const out = normalizeApcpTo3Hr(curr6Hr, prev3Hr, 6, {
+      onNegativeAnomaly: () => {
+        anomalyReported = true;
+      },
+    });
     expect(out[0]).toBeCloseTo(3.7, 4);
     expect(out[1]).toBe(0);
     expect(out[2]).toBe(0);
     expect(Number.isNaN(out[3])).toBe(true);
     expect(Number.isNaN(out[4])).toBe(true);
+    expect(anomalyReported).toBe(false);
+  });
+
+  test("6-hour interval reports diagnostic anomaly when negative delta exceeds -0.05 mm while clamping to 0", () => {
+    const prev3Hr = new Float32Array([5.0, 2.0]);
+    const curr6Hr = new Float32Array([3.8, 2.5]); // cell 0 diff = -1.2 mm
+    let reported: { count: number; minDiffMm: number } | null = null;
+    const out = normalizeApcpTo3Hr(curr6Hr, prev3Hr, 6, {
+      onNegativeAnomaly: (info) => {
+        reported = info;
+      },
+    });
+    expect(out[0]).toBe(0);
+    expect(out[1]).toBeCloseTo(0.5, 4);
+    expect(reported).not.toBeNull();
+    expect(reported!.count).toBe(1);
+    expect(reported!.minDiffMm).toBeCloseTo(-1.2, 3);
   });
 
   test("throws when 6-hour interval has no matching prior 3-hour frame or unsupported interval", () => {

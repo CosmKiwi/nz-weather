@@ -3,6 +3,9 @@ const MS_TO_KNOTS = 1.9438444924406048;
 /**
  * Combines two adjacent 3-hour incremental precipitation planes into a
  * rolling 6-hour accumulation plane (matching MetVUW 6-hr rainfall wash).
+ *
+ * When `prev3Hr` is `null` (incomplete 6-hour window, e.g. `f000` or `f003`
+ * before a prior 3-hour bucket exists), returns a copy of `curr3Hr` directly.
  */
 export function combinePrecip6Hr(
   prev3Hr: Float32Array | null,

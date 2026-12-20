@@ -21,7 +21,7 @@ File path convention (immutable R2 prefix):
 
 HTTP headers on R2:
 - `Content-Type: application/octet-stream`
-- `Content-Encoding: br`
+- `Content-Encoding: gzip` *(default; `br` supported for static-only R2 buckets, `identity` for debugging)*
 - `Cache-Control: public, max-age=31536000, immutable`
 
 ### 2.1 Fixed 32-Byte Header (Little-Endian)
@@ -57,7 +57,7 @@ For the standard v1.0 4-variable layout (`cellCount = width * height`):
 | `3` | `apcp` | `uint16` | 2 | `0.1` mm | `0.0 .. 6553.4` mm | `65535` (`0xFFFF`) |
 
 Total uncompressed size for `161 × 97` (`15,617` cells):
-`32 + (15,617 × 4 × 2) = 124,968` bytes (~20–35 KB Brotli on the wire).
+`32 + (15,617 × 4 × 2) = 124,968` bytes (~35–45 KB gzip / ~20–35 KB Brotli on the wire).
 
 ### 2.3 Quantization & Dequantization Rules
 
@@ -135,8 +135,8 @@ Served at `data/manifest.json` with `Cache-Control: public, max-age=60`.
       "sourceObjectKey": "gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f000",
       "bytes": 124968,
       "sha256": "<sha256-of-uncompressed-cwx1-bytes>",
-      "wireBytes": 24812,
-      "contentEncoding": "br"
+      "wireBytes": 40803,
+      "contentEncoding": "gzip"
     }
   ],
   "bundle": null
