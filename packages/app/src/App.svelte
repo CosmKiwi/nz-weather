@@ -988,6 +988,11 @@
                 Contains data sourced from the LINZ Data Service licensed for reuse under
                 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
               </li>
+              <li>
+                <strong>Basemap Coastline:</strong> Made with
+                <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
+                1:10m Land (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
+              </li>
             </ul>
           </section>
 
