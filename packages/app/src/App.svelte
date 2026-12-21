@@ -46,6 +46,9 @@
     WorkerTelemetry,
   } from "./worker/protocol.ts";
 
+  declare const __APP_VERSION__: string;
+  const APP_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
+
   let manifest = $state<WeatherManifest | null>(null);
   let spatialVersion = $state<string>("");
   let loadedHours = $state<number[]>([]);
@@ -1314,7 +1317,7 @@
       {#if manifest}
         <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
         {#if isStale}
-          <span class="pill stale">Stale (&gt;12h)</span>
+          <span class="pill stale">Stale (&gt;15h)</span>
         {/if}
       {/if}
       {#if viewMode === "map"}
@@ -1678,7 +1681,7 @@
 
     <div class="legal-bar">
       <span>
-        © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT)
+        © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT) · <span class="app-ver">v{APP_VERSION}</span>
       </span>
       <span class="sep desktop-only">·</span>
       <span class="desktop-only">Weather: NOAA/NCEP GFS {modelResLabel} (Public Domain) — model grid estimate, not official warnings</span>
@@ -1752,7 +1755,7 @@
           <section>
             <h3>Copyright &amp; Open-Source License</h3>
             <p>
-              © 2026 CosmKiwi. Software licensed under the <strong>MIT License</strong>.
+              © 2026 CosmKiwi · <code>nz-weather v{APP_VERSION}</code>. Software licensed under the <strong>MIT License</strong>.
               <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
               ·
               <a href="https://cosmkiwi.github.io/nz-weather/" target="_blank" rel="noopener noreferrer">Documentation</a>

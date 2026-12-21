@@ -1,7 +1,11 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { existsSync, createReadStream, statSync } from "node:fs";
+import { existsSync, createReadStream, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+
+const appVersion: string = (
+  JSON.parse(readFileSync(resolve(__dirname, "package.json"), "utf8")) as { version?: string }
+).version ?? "0.0.0";
 
 /**
  * Serves packed local GFS runs from `<repo>/out/run` at `/data/*` during dev/preview
@@ -84,6 +88,9 @@ function localWeatherDataPlugin(): Plugin {
 
 export default defineConfig({
   base: "./",
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [svelte(), localWeatherDataPlugin()],
   worker: {
     format: "es",
