@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
   import {
     detectRegionForCoordinate,
@@ -855,13 +855,13 @@
   }
 
   $effect(() => {
-    // React to layer/stride/slider changes (adaptiveWindStride only steps at discrete zoom thresholds)
+    // React to layer/stride/slider changes only (untrack loadedHours so streaming frames don't re-trigger)
     void showRain;
     void showIsobars;
     void showWind;
     void adaptiveWindStride;
     void hourFloat;
-    requestCompute();
+    untrack(() => requestCompute());
   });
 
   $effect(() => {
@@ -1137,7 +1137,14 @@
             if (!loadedHours.includes(msg.hour)) {
               loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
             }
-            if (loadedHours.length === 1 || msg.hour === 6) {
+            const targetLo = Math.floor(hourFloat / 3) * 3;
+            if (
+              loadedHours.length === 1 ||
+              msg.hour === 6 ||
+              msg.hour === targetLo - 3 ||
+              msg.hour === targetLo ||
+              msg.hour === targetLo + 3
+            ) {
               requestCompute();
             }
             if (manifest && loadedHours.length === manifest.frames.length) {

@@ -207,4 +207,34 @@ describe("SpatialWorkerController lifecycle & session isolation", () => {
       expect(last.pinSample?.prmslHpa).toBeCloseTo(1018.5, 1);
     }
   });
+
+  test("recovers cleanly when wasm.init() rejects transiently on first attempt", async () => {
+    let attempts = 0;
+    const base = createStubWasm();
+    const flakyWasm: SpatialWasmRuntime = {
+      ...base.runtime,
+      async init() {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("Transient WASM fetch failure");
+        }
+      },
+    };
+    const posted: WorkerResponse[] = [];
+    const ctrl = createSpatialWorkerController(flakyWasm, (m) => posted.push(m));
+    const m = makeManifest("NZ", 4, 4, 150, -52);
+
+    await ctrl.enqueue({ type: "init", sessionId: 1, manifest: m });
+    expect(posted[0]?.type).toBe("error");
+    expect(attempts).toBe(1);
+
+    // Retry on next session succeeds cleanly instead of reusing the rejected promise
+    await ctrl.enqueue({ type: "init", sessionId: 2, manifest: m });
+    expect(posted[1]).toEqual({
+      type: "ready",
+      sessionId: 2,
+      spatialCoreVersion: "0.2.8-test",
+    });
+    expect(attempts).toBe(2);
+  });
 });

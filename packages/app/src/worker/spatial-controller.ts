@@ -155,7 +155,10 @@ export function createSpatialWorkerController(
 
   function ensureWasmReady(): Promise<unknown> {
     if (!wasmReady) {
-      wasmReady = wasm.init();
+      wasmReady = wasm.init().catch((err) => {
+        wasmReady = null;
+        throw err;
+      });
     }
     return wasmReady;
   }
