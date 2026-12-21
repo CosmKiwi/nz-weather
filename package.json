@@ -13,7 +13,7 @@
     "pack:run": "bun run packages/packer/src/cli.ts",
     "dev:app": "bun run --cwd packages/app dev",
     "build:app": "bun run --cwd packages/app build",
-    "docs:ts": "bunx typedoc",
+    "docs:ts": "bun run build:core && bunx typedoc",
     "docs:llms": "bun run scripts/generate-llms-docs.ts",
     "bump": "bun scripts/bump-version.ts"
   },
