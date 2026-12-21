@@ -192,4 +192,45 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
     expect(frameRes).toBeInstanceOf(Response);
     expect(frameRes.status).toBe(503);
   });
+
+  test("uses network-first for HTML navigations, falls back to cache only on network error (not 404)", async () => {
+    let mode: "fresh" | "offline" | "not_found" = "fresh";
+    const harness = createSwHarness(async () => {
+      if (mode === "offline") throw new TypeError("Failed to fetch (offline)");
+      if (mode === "not_found") return new Response("Not Found", { status: 404 });
+      return new Response("<html>v2-deploy</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    });
+
+    const shellCache = harness.getOrCreateCache("nz-weather-shell-v2");
+    const navUrl = "https://weather.cosm.kiwi/nz-weather/";
+    await shellCache.put(
+      new Request(navUrl),
+      new Response("<html>v1-cached</html>", { status: 200 }),
+    );
+
+    // 1. Online: serves fresh v2 HTML instead of stale v1 cache
+    const freshRes = await harness.dispatchFetch(
+      new Request(navUrl, { headers: { Accept: "text/html" } }),
+    ).responsePromise!;
+    expect(freshRes.status).toBe(200);
+    expect(await freshRes.text()).toBe("<html>v2-deploy</html>");
+
+    // 2. Offline network failure: falls back cleanly to cached v2 HTML
+    mode = "offline";
+    const offlineRes = await harness.dispatchFetch(
+      new Request(navUrl, { headers: { Accept: "text/html" } }),
+    ).responsePromise!;
+    expect(offlineRes.status).toBe(200);
+    expect(await offlineRes.text()).toBe("<html>v2-deploy</html>");
+
+    // 3. HTTP 404: returns 404 directly (does NOT serve stale cached HTML)
+    mode = "not_found";
+    const missingRes = await harness.dispatchFetch(
+      new Request(navUrl, { headers: { Accept: "text/html" } }),
+    ).responsePromise!;
+    expect(missingRes.status).toBe(404);
+  });
 });

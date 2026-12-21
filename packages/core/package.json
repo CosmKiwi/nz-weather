@@ -1,6 +1,6 @@
 {
   "name": "@cosmkiwi/nz-weather",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Zero-dependency CWX1 binary weather grid codec, manifest types, and NZ/Australia region profiles",
   "license": "MIT",
   "type": "module",

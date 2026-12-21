@@ -154,3 +154,31 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
 - [x] **SPEC-5: Expose `requestedHour`, `interpolation`, and 3-hour snapping explicitly in Worker REST & MCP**
   - **Files:** `packages/worker/src/index.ts`
   - **Resolution:** Added `requestedHour` and `interpolation: "bilinear"` to `/api/point` and `nz_weather_point_forecast` responses and explicitly documented 3-hour frame snapping in the MCP tool description.
+
+---
+
+## Step 6 — Web Worker Orchestration, Lifecycle & Service Worker Audit
+
+- [x] **WORKER-1 (P0): `onMount(async () => ... return cleanup)` silently ignores teardown**
+  - **Files:** `packages/app/src/App.svelte`
+  - **Resolution:** Refactored `onMount` to be synchronous with `let disposed = false; void bootstrap();`, checking `disposed` after every `await` in `bootstrap()`, and tearing down `refreshTimer`, `activeStreamController`, and window/document listeners cleanly on unmount.
+
+- [x] **WORKER-2 (P0): Concurrent `self.onmessage = async` before `await init()` throws `"Worker not initialized"`**
+  - **Files:** `packages/app/src/worker/spatial-controller.ts`, `packages/app/src/worker/spatial.worker.ts`, `packages/app/test/spatial-controller.test.ts`
+  - **Resolution:** Memoized WASM instantiation (`wasmReady`) once per worker lifetime (clearing `wasmReady = null` on transient failure so retries recover cleanly) and serialized all incoming worker requests through a FIFO Promise queue in `createSpatialWorkerController()` (verified in `spatial-controller.test.ts`).
+
+- [x] **WORKER-3 (P0): Missing `sessionId` / `AbortController` and `workerBusy` permanent wedge on `!bracket`**
+  - **Files:** `packages/app/src/App.svelte`, `packages/app/src/worker/protocol.ts`, `packages/app/src/worker/spatial-controller.ts`, `packages/app/test/spatial-controller.test.ts`
+  - **Resolution:** Added monotonic `sessionId` to all `WorkerRequest`/`WorkerResponse` messages, replaced boolean `workerBusy` with `inFlightCompute: { sessionId, requestId } | null`, aborted prior `AbortController` on `switchRegion()` / refresh / unmount (checking `signal.aborted || sessionId !== activeSessionId` before and after `arrayBuffer()`), untracked `loadedHours` in `$effect` while triggering `requestCompute()` on `frameLoaded` for the active `hourFloat` bracketing frames (`targetLo - 3`, `targetLo`, `targetLo + 3`), guaranteed terminal `computeSkipped` responses when `!bracket` or stale session, attached `worker.onerror` / `worker.onmessageerror`, and verified identical-dimension stale frame rejection (`au-east 113x113` vs `au-west 113x113`) in `spatial-controller.test.ts`.
+
+- [x] **WORKER-4 (P1): `sw.js` serves `index.html` via stale-while-revalidate after deploys**
+  - **Files:** `packages/app/public/sw.js`, `packages/app/test/sw.test.ts`
+  - **Resolution:** Switched HTML document navigations (`req.mode === "navigate"` / `Accept: text/html`) to network-first with `SHELL_CACHE` fallback strictly on network failure (never HTTP 404), keeping hashed `/assets/*` cache-first for open tabs (verified in `sw.test.ts`).
+
+- [x] **WORKER-5 (P2): Deduplicate `loadedHours` on `frameLoaded`**
+  - **Files:** `packages/app/src/App.svelte`
+  - **Resolution:** Guarded `loadedHours` updates with `!loadedHours.includes(msg.hour)` alongside `msg.sessionId === activeSessionId`.
+
+- [x] **WORKER-6 (DX): Optional zero-overhead trace logging (`?trace=1` / `localStorage`)**
+  - **Files:** `packages/app/src/debug/trace.ts`, `packages/app/src/App.svelte`, `packages/app/src/worker/spatial-controller.ts`
+  - **Resolution:** Added `isTraceEnabled()` / `traceLog()` gated by `?trace=1` or `localStorage.getItem("nz-weather:trace") === "1"` (propagated to the worker on `init`), logging session-tagged lifecycle, drop reasons (`aborted | stale_session | http_error`), worker queue timings, and privacy-safe `geo.resolved` (`detectedRegion` / `triggeredSwitch` only — never raw coordinates).

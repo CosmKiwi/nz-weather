@@ -107,19 +107,49 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 3. Stale-while-revalidate for same-origin app shell & WASM assets
-  event.respondWith(
-    caches.open(SHELL_CACHE).then(async (cache) => {
-      const hit = await cache.match(req);
-      const networkPromise = fetch(req)
+  // 3. Network-first for HTML document navigations so deploys never serve stale index.html
+  // pointing at removed hashed JS/WASM assets. Fall back to SHELL_CACHE only on network error
+  // (never on HTTP 404).
+  const accept = req.headers.get("Accept") || "";
+  const isNavigation =
+    req.mode === "navigate" ||
+    accept.includes("text/html") ||
+    url.pathname === "/" ||
+    url.pathname === "/nz-weather/" ||
+    url.pathname.endsWith("/index.html");
+
+  if (isNavigation) {
+    event.respondWith(
+      fetch(req)
         .then(async (res) => {
           if (res.status === 200) {
+            const cache = await caches.open(SHELL_CACHE);
             await cache.put(req, res.clone());
           }
           return res;
         })
-        .catch(() => hit ?? offlineResponse(false));
-      return hit ?? networkPromise;
+        .catch(async () => {
+          const cache = await caches.open(SHELL_CACHE);
+          return (await cache.match(req)) ?? offlineResponse(false);
+        }),
+    );
+    return;
+  }
+
+  // 4. Cache-first for hashed static JS/CSS/WASM assets (leaving existing hashed assets intact for open tabs)
+  event.respondWith(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      try {
+        const res = await fetch(req);
+        if (res.status === 200) {
+          await cache.put(req, res.clone());
+        }
+        return res;
+      } catch {
+        return offlineResponse(false);
+      }
     }),
   );
 });
