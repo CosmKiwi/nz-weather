@@ -19,9 +19,17 @@ export interface DayPartForecast {
   readonly rainMm: number;
   readonly windKmh: number;
   readonly windDir: string;
+  readonly windFromDeg: number | null;
   readonly windText: string;
   readonly cloudPct: number | null;
   readonly targetHour: number;
+}
+
+export interface HourlyTempPoint {
+  /** Local hour of day in `[0, 24)` (e.g. 1, 4, 7, 10, 13, 16, 19, 22). */
+  readonly hourOfDay: number;
+  readonly tempC: number;
+  readonly forecastHour: number;
 }
 
 export interface DailyForecastCard {
@@ -44,8 +52,137 @@ export interface DailyForecastCard {
   readonly maxWindKmh: number;
   readonly summary: string;
   readonly parts: readonly DayPartForecast[];
+  /** Sorted 24-hour local temperature points (`0..24`) for the interactive day ribbon. */
+  readonly hourlyTemps: readonly HourlyTempPoint[];
+  /** Local sunrise hour in `[0, 24)` (e.g. `5.75` = 05:45), or `null` if polar. */
+  readonly sunriseHour: number | null;
+  /** Local sunset hour in `[0, 24)` (e.g. `20.9` = 20:54), or `null` if polar. */
+  readonly sunsetHour: number | null;
+  readonly sunriseLabel: string | null;
+  readonly sunsetLabel: string | null;
   /** Representative forecast hour (local midday or nearest available) for `View on Map ->`. */
   readonly mapJumpHour: number;
+}
+
+/**
+ * Pure-TS NOAA astronomical sunrise/sunset calculator (zero dependencies, accurate to ~1-2 min).
+ * Returns local wall-clock hours in `[0, 24)` for the given `YYYY-MM-DD`, `(lat, lon)`, and IANA timezone.
+ */
+export function computeSunTimes(
+  dateKey: string,
+  lat: number,
+  lon: number,
+  timeZone: string,
+): {
+  readonly sunriseHour: number | null;
+  readonly sunsetHour: number | null;
+  readonly sunriseLabel: string | null;
+  readonly sunsetLabel: string | null;
+} {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return { sunriseHour: null, sunsetHour: null, sunriseLabel: null, sunsetLabel: null };
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const normLon = lon > 180 ? lon - 360 : lon;
+
+  // Day of year (1..366)
+  const utcNoonMs = Date.UTC(year, month - 1, day, 12, 0, 0);
+  const startOfYearMs = Date.UTC(year, 0, 0, 0, 0, 0);
+  const doy = Math.floor((utcNoonMs - startOfYearMs) / 86_400_000);
+
+  // Fractional year gamma (radians) at solar noon
+  const gamma = ((2 * Math.PI) / 365) * (doy - 1);
+  const eqtime =
+    229.18 *
+    (0.000075 +
+      0.001868 * Math.cos(gamma) -
+      0.032077 * Math.sin(gamma) -
+      0.014615 * Math.cos(2 * gamma) -
+      0.040849 * Math.sin(2 * gamma));
+  const decl =
+    0.006918 -
+    0.399912 * Math.cos(gamma) +
+    0.070257 * Math.sin(gamma) -
+    0.006758 * Math.cos(2 * gamma) +
+    0.000907 * Math.sin(2 * gamma) -
+    0.002697 * Math.cos(3 * gamma) +
+    0.00148 * Math.sin(3 * gamma);
+
+  const latRad = (lat * Math.PI) / 180;
+  const zenithRad = (90.833 * Math.PI) / 180;
+  const cosHa =
+    Math.cos(zenithRad) / (Math.cos(latRad) * Math.cos(decl)) - Math.tan(latRad) * Math.tan(decl);
+  if (cosHa < -1 || cosHa > 1) {
+    return { sunriseHour: null, sunsetHour: null, sunriseLabel: null, sunsetLabel: null };
+  }
+  const haDeg = (Math.acos(cosHa) * 180) / Math.PI;
+
+  // Sunrise & sunset in UTC minutes from 00:00 UTC of dateKey
+  const sunriseUtcMin = 720 - 4 * (normLon + haDeg) - eqtime;
+  const sunsetUtcMin = 720 - 4 * (normLon - haDeg) - eqtime;
+
+  // Compute local timezone offset (minutes east of UTC) at local midday
+  const utcMidMs = Date.UTC(year, month - 1, day, 0, 0, 0);
+  const offsetParts = new Intl.DateTimeFormat("en-NZ", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(utcMidMs));
+  const gp = (t: string) => Number(offsetParts.find((p) => p.type === t)?.value ?? "0");
+  const localH = gp("hour") === 24 ? 0 : gp("hour");
+  const localAsUtcMs = Date.UTC(gp("year"), gp("month") - 1, gp("day"), localH, gp("minute"), 0);
+  const tzOffsetMin = Math.round((localAsUtcMs - utcMidMs) / 60_000);
+
+  const wrapHour = (mins: number) => (((mins + tzOffsetMin) % 1440) + 1440) % 1440 / 60;
+  const fmtHour = (h: number) => {
+    const total = Math.round(h * 60) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  };
+
+  const sunriseHour = wrapHour(sunriseUtcMin);
+  const sunsetHour = wrapHour(sunsetUtcMin);
+  return {
+    sunriseHour,
+    sunsetHour,
+    sunriseLabel: fmtHour(sunriseHour),
+    sunsetLabel: fmtHour(sunsetHour),
+  };
+}
+
+/**
+ * Linearly interpolates temperature at an arbitrary local `hourOfDay` (`0..24`)
+ * across a day's sorted `hourlyTemps` points.
+ */
+export function interpolateHourlyTemp(
+  points: readonly HourlyTempPoint[],
+  hourOfDay: number,
+): { readonly hourOfDay: number; readonly tempC: number; readonly forecastHour: number } | null {
+  if (points.length === 0) return null;
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  if (hourOfDay <= first.hourOfDay) return first;
+  if (hourOfDay >= last.hourOfDay) return last;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if (hourOfDay >= a.hourOfDay && hourOfDay <= b.hourOfDay) {
+      const span = b.hourOfDay - a.hourOfDay;
+      const t = span > 0 ? (hourOfDay - a.hourOfDay) / span : 0;
+      return {
+        hourOfDay,
+        tempC: a.tempC + (b.tempC - a.tempC) * t,
+        forecastHour: a.forecastHour + (b.forecastHour - a.forecastHour) * t,
+      };
+    }
+  }
+  return last;
 }
 
 const KNOTS_TO_KMH = 1.852;
@@ -224,6 +361,8 @@ export function buildDailyForecastCards(
   issuedAtMs: number,
   region: RegionSlug = "nz",
   nowMs: number = Date.now(),
+  pinLat?: number,
+  pinLon?: number,
 ): DailyForecastCard[] {
   if (samples.length === 0) return [];
   const timeZone = regionTimeZone(region);
@@ -311,6 +450,8 @@ export function buildDailyForecastCards(
         rainMm: Number(rainMm.toFixed(1)),
         windKmh: Math.round(windKmh),
         windDir,
+        windFromDeg:
+          maxWindDeg !== undefined && Number.isFinite(maxWindDeg) ? Math.round(maxWindDeg) : null,
         windText: describeWindKmh(windKmh, windDir),
         cloudPct,
         targetHour: items[0]!.sample.hour,
@@ -365,6 +506,41 @@ export function buildDailyForecastCards(
         ? "Today"
         : day.subtitle.split(" ").slice(0, 2).join(" ");
 
+    const rawHourly: HourlyTempPoint[] = day.all
+      .filter((x) => x.sample.tmp2mC !== undefined && Number.isFinite(x.sample.tmp2mC))
+      .map((x) => ({
+        hourOfDay: x.localHour,
+        tempC: x.sample.tmp2mC!,
+        forecastHour: x.sample.hour,
+      }))
+      .sort((a, b) => a.hourOfDay - b.hourOfDay);
+
+    // Anchor 00:00 and 24:00 so the temperature ribbon spans the full 24h overnight-to-overnight
+    const hourlyTemps: HourlyTempPoint[] = [...rawHourly];
+    if (hourlyTemps.length > 0) {
+      const firstPt = hourlyTemps[0]!;
+      const lastPt = hourlyTemps[hourlyTemps.length - 1]!;
+      if (firstPt.hourOfDay > 0) {
+        hourlyTemps.unshift({
+          hourOfDay: 0,
+          tempC: firstPt.tempC,
+          forecastHour: Math.max(0, firstPt.forecastHour - firstPt.hourOfDay),
+        });
+      }
+      if (lastPt.hourOfDay < 24) {
+        hourlyTemps.push({
+          hourOfDay: 24,
+          tempC: lastPt.tempC,
+          forecastHour: lastPt.forecastHour + (24 - lastPt.hourOfDay),
+        });
+      }
+    }
+
+    const sun =
+      pinLat !== undefined && pinLon !== undefined
+        ? computeSunTimes(dateKey, pinLat, pinLon, timeZone)
+        : { sunriseHour: null, sunsetHour: null, sunriseLabel: null, sunsetLabel: null };
+
     cards.push({
       dateKey,
       dayIndex,
@@ -379,6 +555,11 @@ export function buildDailyForecastCards(
       maxWindKmh,
       summary: buildDaySummary(builtParts, totalRainMm, maxWindKmh),
       parts: builtParts,
+      hourlyTemps,
+      sunriseHour: sun.sunriseHour,
+      sunsetHour: sun.sunsetHour,
+      sunriseLabel: sun.sunriseLabel,
+      sunsetLabel: sun.sunsetLabel,
       mapJumpHour,
     });
   }

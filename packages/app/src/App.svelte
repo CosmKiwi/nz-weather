@@ -20,7 +20,13 @@
     type MapProjection,
     type ViewportState,
   } from "./map/projection.ts";
+  import { NZ_TASMAN_PLACES } from "./map/places.ts";
   import { renderSynopticCanvas } from "./map/renderer.ts";
+  import {
+    buildDailyForecastCards,
+    pickWeatherIcon,
+    type WeatherIconKind,
+  } from "./time/forecast-cards.ts";
   import {
     getNowHourFloat,
     nzWallClockToUtcMs,
@@ -57,6 +63,7 @@
     showPlaces?: boolean;
     showTelemetry?: boolean;
     windStride?: number;
+    playbackSpeed?: 1 | 2 | 4;
     viewMode?: "forecast" | "map";
     region?: RegionSlug;
     pin?: { lon: number; lat: number; label: string };
@@ -121,7 +128,10 @@
         ? 7
         : 5,
   );
-  let showTelemetry = $state<boolean>(savedPrefs.showTelemetry ?? !initialMobile);
+  let showTelemetry = $state<boolean>(savedPrefs.showTelemetry ?? false);
+  let playbackSpeed = $state<1 | 2 | 4>(
+    savedPrefs.playbackSpeed === 2 || savedPrefs.playbackSpeed === 4 ? savedPrefs.playbackSpeed : 1,
+  );
   let pinPanelOpen = $state<boolean>(!initialMobile);
   let layersOpen = $state<boolean>(false);
   let aboutOpen = $state<boolean>(false);
@@ -265,28 +275,16 @@
   });
 
   let snappedTick = $state<ScrubberTick | null>(null);
-  let lastScrubRaw = 0;
-  let lastScrubTs = 0;
 
   function handleScrubberInput(event: Event) {
     const raw = Number((event.currentTarget as HTMLInputElement).value);
     if (playing) stopPlay();
 
-    const now = performance.now();
-    const dtSec = lastScrubTs > 0 ? Math.max(0.008, (now - lastScrubTs) / 1000) : 1;
-    const speedHoursPerSec = lastScrubTs > 0 ? Math.abs(raw - lastScrubRaw) / dtSec : 0;
-    lastScrubRaw = raw;
-    lastScrubTs = now;
+    // Always track raw pointer position continuously with zero drag resistance;
+    // magnetic snapping only engages when the user releases near a tick.
+    hourFloat = raw;
 
-    // Bypass magnetic detents during fast back-and-forth scrubbing (> 35 forecast hours/sec)
-    if (speedHoursPerSec > 35) {
-      hourFloat = raw;
-      snappedTick = null;
-      return;
-    }
-
-    // Gentle magnetic detent when scrubbing slowly near Now, NZ midnights, or NZ noons
-    const snapRadius = Math.max(0.5, (maxHour - minHour) * 0.008);
+    const snapRadius = Math.max(0.4, (maxHour - minHour) * 0.007);
     let best: ScrubberTick | null = null;
     let bestDist = snapRadius;
     for (const t of scrubberTicks) {
@@ -296,14 +294,14 @@
         best = t;
       }
     }
+    snappedTick = best;
+  }
 
-    if (best) {
-      hourFloat = best.hour;
-      snappedTick = best;
-    } else {
-      hourFloat = raw;
-      snappedTick = null;
+  function handleScrubberRelease() {
+    if (snappedTick) {
+      hourFloat = snappedTick.hour;
     }
+    snappedTick = null;
   }
 
   let isStale = $derived.by(() => {
@@ -319,28 +317,20 @@
     if (!manifest) return "—";
     const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
     const dt = new Date(validMs);
-    const nz = new Intl.DateTimeFormat("en-NZ", {
+    const dayStr = new Intl.DateTimeFormat("en-NZ", {
       timeZone: "Pacific/Auckland",
       weekday: "short",
       day: "numeric",
       month: "short",
+    }).format(dt);
+    const timeStr = new Intl.DateTimeFormat("en-NZ", {
+      timeZone: "Pacific/Auckland",
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
       timeZoneName: "short",
     }).format(dt);
-    return `${nz} (+${hourFloat.toFixed(1)}h)`;
-  });
-
-  let nzScrubberDayBadge = $derived.by(() => {
-    if (!manifest) return `+${hourFloat.toFixed(1)}h`;
-    const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
-    const dayStr = new Intl.DateTimeFormat("en-NZ", {
-      timeZone: "Pacific/Auckland",
-      weekday: "short",
-      day: "numeric",
-    }).format(new Date(validMs));
-    return `${dayStr} · +${hourFloat.toFixed(1)}h`;
+    return `${dayStr} · ${timeStr}`;
   });
 
   let pinWind = $derived.by(() => {
@@ -348,6 +338,32 @@
       return null;
     }
     return windFromUV(pinSample.u10Ms, pinSample.v10Ms);
+  });
+
+  let pinWeatherIcon = $derived.by((): WeatherIconKind => {
+    if (!pinSample || !manifest) return "sun";
+    const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
+    const localHour = Number(
+      new Intl.DateTimeFormat("en-NZ", {
+        timeZone: "Pacific/Auckland",
+        hour: "2-digit",
+        hour12: false,
+      }).format(new Date(validMs)),
+    );
+    const isNight = localHour < 6 || localHour >= 20;
+    const rain6 = Number.isFinite(pinSample.rain6HrMm) ? pinSample.rain6HrMm : 0;
+    const cloud = Number.isFinite(pinSample.tcdcPct) ? pinSample.tcdcPct : null;
+    return pickWeatherIcon(rain6, cloud, isNight);
+  });
+
+  let pinTodayCard = $derived.by(() => {
+    if (!manifest || timelineSamples.length < 2) return null;
+    const cards = buildDailyForecastCards(
+      timelineSamples,
+      Date.parse(manifest.issuedAt),
+      activeRegion,
+    );
+    return cards[0] ?? null;
   });
 
   function compassDir(deg: number): string {
@@ -660,26 +676,50 @@
               return;
             }
             let label = `${Math.abs(lat).toFixed(2)}°S, ${(lon < 0 ? 360 + lon : lon).toFixed(2)}°E`;
+            let resolvedPlace = false;
             try {
               const rev = await fetch(
-                `https://cosm.kiwi/nz-address/api/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+                `https://cosm.kiwi/anz-address/api/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&limit=1&maxDistanceMeters=2000`,
               );
               if (rev.ok) {
                 const j = (await rev.json()) as {
+                  matches?: Array<{
+                    fullAddress?: string;
+                    suburb?: string;
+                    townCity?: string;
+                    locality?: string;
+                  }>;
                   fullAddress?: string;
                   suburb?: string;
                   townCity?: string;
                   address?: { fullAddress?: string; suburb?: string; townCity?: string };
                 };
-                const addr = j.address ?? j;
-                label =
+                const addr = j.matches?.[0] ?? j.address ?? j;
+                const picked =
                   addr.suburb ||
                   addr.townCity ||
-                  (addr.fullAddress ? addr.fullAddress.split(",")[0] : label) ||
-                  label;
+                  ("locality" in addr ? addr.locality : undefined) ||
+                  (addr.fullAddress ? addr.fullAddress.split(",")[0] : undefined);
+                if (picked) {
+                  label = picked;
+                  resolvedPlace = true;
+                }
               }
             } catch {
-              // Fall back cleanly to formatted coordinates
+              // Fall back cleanly to nearest place or formatted coordinates
+            }
+            if (!resolvedPlace) {
+              const wLon = lon < 0 ? lon + 360 : lon;
+              let bestPlace: { name: string; d2: number } | null = null;
+              for (const p of NZ_TASMAN_PLACES) {
+                const dLat = p.lat - lat;
+                const dLon = (p.lon - wLon) * Math.cos((lat * Math.PI) / 180);
+                const d2 = dLat * dLat + dLon * dLon;
+                if (d2 < 0.35 * 0.35 && (!bestPlace || d2 < bestPlace.d2)) {
+                  bestPlace = { name: p.name, d2 };
+                }
+              }
+              if (bestPlace) label = bestPlace.name;
             }
             pin = { lon, lat, label };
             if (detected.slug !== activeRegion) {
@@ -714,11 +754,15 @@
     if (lastPlayTs === 0) lastPlayTs = ts;
     const dtSec = (ts - lastPlayTs) / 1000;
     lastPlayTs = ts;
-    // Smooth 60 FPS continuous playback (~3 forecast hours/sec)
-    let next = hourFloat + dtSec * 3.0;
+    // Smooth 60 FPS continuous playback (3h/s at 1x, 6h/s at 2x, 12h/s at 4x)
+    let next = hourFloat + dtSec * 3.0 * playbackSpeed;
     if (next > maxHour) next = minHour;
     hourFloat = next;
     rafId = requestAnimationFrame(tickPlay);
+  }
+
+  function cyclePlaybackSpeed() {
+    playbackSpeed = playbackSpeed === 1 ? 2 : playbackSpeed === 2 ? 4 : 1;
   }
 
   function stopPlay() {
@@ -772,6 +816,7 @@
           showPlaces,
           showTelemetry,
           windStride,
+          playbackSpeed,
           viewMode,
           region: activeRegion,
           pin: pin ?? undefined,
@@ -1005,7 +1050,10 @@
           aria-selected={viewMode === "forecast"}
           class="seg-btn"
           class:active={viewMode === "forecast"}
-          onclick={() => (viewMode = "forecast")}
+          onclick={() => {
+            if (playing) stopPlay();
+            viewMode = "forecast";
+          }}
         >
           Forecast
         </button>
@@ -1046,35 +1094,34 @@
       {#if viewMode === "map"}
         <button
           type="button"
-          class="layers-toggle"
+          class="settings-toggle"
           class:active={layersOpen}
           onclick={() => (layersOpen = !layersOpen)}
           aria-expanded={layersOpen}
+          aria-label="Map layers and settings"
+          title="Map layers & settings"
         >
-          Layers
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="2.8" />
+            <path d="M16.2 12.1a1.3 1.3 0 0 0 .26 1.43l.05.05a1.58 1.58 0 1 1-2.23 2.23l-.05-.05a1.3 1.3 0 0 0-1.43-.26 1.3 1.3 0 0 0-.79 1.19v.13a1.58 1.58 0 1 1-3.16 0v-.07a1.3 1.3 0 0 0-.85-1.19 1.3 1.3 0 0 0-1.43.26l-.05.05a1.58 1.58 0 1 1-2.23-2.23l.05-.05a1.3 1.3 0 0 0 .26-1.43 1.3 1.3 0 0 0-1.19-.79h-.13a1.58 1.58 0 1 1 0-3.16h.07a1.3 1.3 0 0 0 1.19-.85 1.3 1.3 0 0 0-.26-1.43l-.05-.05a1.58 1.58 0 1 1 2.23-2.23l.05.05a1.3 1.3 0 0 0 1.43.26h.06a1.3 1.3 0 0 0 .79-1.19v-.13a1.58 1.58 0 1 1 3.16 0v.07a1.3 1.3 0 0 0 .79 1.19 1.3 1.3 0 0 0 1.43-.26l.05-.05a1.58 1.58 0 1 1 2.23 2.23l-.05.05a1.3 1.3 0 0 0-.26 1.43v.06a1.3 1.3 0 0 0 1.19.79h.13a1.58 1.58 0 1 1 0 3.16h-.07a1.3 1.3 0 0 0-1.19.79Z" />
+          </svg>
         </button>
       {/if}
     </div>
 
-    {#if viewMode === "map"}
-      <TimeJump
-        {validTimeLabel}
-        {hourFloat}
-        window={forecastWindow}
-        bind:open={timeJumpOpen}
-        onJump={handleTimeJump}
-      />
-
-      <div class="controls" class:open={layersOpen}>
+    {#if viewMode === "map" && layersOpen}
+      <div class="settings-popover" role="dialog" aria-label="Map layers and settings">
+        <div class="settings-title">Map Layers</div>
         <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
         <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
-        <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
-        <label><input type="checkbox" bind:checked={showPlaces} /> Places</label>
+        <label><input type="checkbox" bind:checked={showWind} /> Wind Barbs</label>
+        <label><input type="checkbox" bind:checked={showPlaces} /> Place Labels</label>
         <label class="stride">
-          Stride
+          <span>Barb Density</span>
           <input type="range" min="3" max="8" step="1" bind:value={windStride} />
         </label>
-        <label><input type="checkbox" bind:checked={showTelemetry} /> Perf</label>
+        <div class="settings-sep"></div>
+        <label><input type="checkbox" bind:checked={showTelemetry} /> Perf HUD</label>
       </div>
     {/if}
   </header>
@@ -1082,24 +1129,36 @@
   {#if viewMode === "forecast"}
     <ForecastView
       pinLabel={pin?.label ?? DEFAULT_REGION_PINS[activeRegion].label}
+      pinLat={pin?.lat ?? DEFAULT_REGION_PINS[activeRegion].lat}
+      pinLon={pin?.lon ?? DEFAULT_REGION_PINS[activeRegion].lon}
       {pinSample}
       samples={timelineSamples}
       issuedAtMs={manifest ? Date.parse(manifest.issuedAt) : Date.now()}
-      {minHour}
-      {maxHour}
       {hourFloat}
       {modelResLabel}
       region={activeRegion}
       {locating}
       {locationError}
       onSelectAddress={handleAddressSelect}
-      onMyLocation={handleMyLocation}
+      onMyLocation={() => handleMyLocation(false)}
       onViewOnMap={handleViewOnMap}
     />
   {:else}
   <main class="stage">
     {#if errorMsg}
       <div class="error-banner">{errorMsg}</div>
+    {/if}
+
+    {#if manifest}
+      <div class="map-time-chip">
+        <TimeJump
+          {validTimeLabel}
+          {hourFloat}
+          window={forecastWindow}
+          bind:open={timeJumpOpen}
+          onJump={handleTimeJump}
+        />
+      </div>
     {/if}
 
     <canvas
@@ -1176,22 +1235,69 @@
 
         {#if pin && pinSample}
           <div class="readout">
-            <div class="readout-title">
-              <span>{pin.label}</span>
-              {#if Number.isFinite(pinSample.tmp2mC)}
-                <span class="readout-temp">{pinSample.tmp2mC.toFixed(1)}°C{#if Number.isFinite(pinSample.tcdcPct)} · {Math.round(pinSample.tcdcPct)}% cloud{/if}</span>
-              {/if}
-            </div>
-            <div class="readout-grid">
-              <div>
-                <span class="k">MSLP</span>
-                <strong>{pinSample.prmslHpa.toFixed(1)} hPa</strong>
+            <div class="readout-head">
+              <div class="readout-wx-icon" aria-hidden="true">
+                {#if pinWeatherIcon === "sun"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <circle cx="12" cy="12" r="4.8" fill="#facc15" />
+                    <path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7" stroke="#facc15" stroke-width="1.8" stroke-linecap="round" />
+                  </svg>
+                {:else if pinWeatherIcon === "partly-cloudy"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <circle cx="9.2" cy="9.2" r="3.6" fill="#facc15" />
+                    <path d="M7.5 19h10.5a3.5 3.5 0 0 0 .4-6.97A4.8 4.8 0 0 0 9.1 10.9 3.3 3.3 0 0 0 7.5 19Z" fill="#cbd5e1" />
+                  </svg>
+                {:else if pinWeatherIcon === "moon"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <path d="M18.8 14.6A7 7 0 0 1 9.4 5.2a7.2 7.2 0 1 0 9.4 9.4Z" fill="#cbd5e1" />
+                  </svg>
+                {:else if pinWeatherIcon === "partly-cloudy-night"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <path d="M12.6 10.2A4.4 4.4 0 0 1 7 4.6a4.6 4.6 0 1 0 5.6 5.6Z" fill="#e2e8f0" />
+                    <path d="M7.5 19.2h10.4a3.4 3.4 0 0 0 .4-6.77A4.7 4.7 0 0 0 9.2 11.3 3.2 3.2 0 0 0 7.5 19.2Z" fill="#94a3b8" />
+                  </svg>
+                {:else if pinWeatherIcon === "cloud"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <path d="M6.5 18.5h11a3.8 3.8 0 0 0 .5-7.57 5.3 5.3 0 0 0-10.1-1.3A3.8 3.8 0 0 0 6.5 18.5Z" fill="#94a3b8" />
+                  </svg>
+                {:else if pinWeatherIcon === "light-rain"}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <path d="M6.5 15h11a3.5 3.5 0 0 0 .4-6.97 5 5 0 0 0-9.6-1A3.5 3.5 0 0 0 6.5 15Z" fill="#94a3b8" />
+                    <path d="M9 17.5l-1 3M13.5 17.5l-1 3M17.5 17.5l-1 3" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                    <path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.97 5 5 0 0 0-9.6-1A3.5 3.5 0 0 0 6.5 14.5Z" fill="#64748b" />
+                    <path d="M8 17l-1.5 4M12 17l-1.5 4M16 17l-1.5 4M19.5 17l-1.5 4" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" />
+                  </svg>
+                {/if}
               </div>
+              <div class="readout-head-copy">
+                <div class="readout-title">
+                  <span>{pin.label}</span>
+                  {#if Number.isFinite(pinSample.tmp2mC)}
+                    <strong class="readout-temp-big">{Math.round(pinSample.tmp2mC)}°C</strong>
+                  {/if}
+                </div>
+                <div class="readout-sub">
+                  {#if Number.isFinite(pinSample.tcdcPct)}
+                    <span>{Math.round(pinSample.tcdcPct)}% cloud</span>
+                  {/if}
+                  {#if pinTodayCard && pinTodayCard.highC !== null && pinTodayCard.lowC !== null}
+                    <span>· Today {pinTodayCard.highC}°/{pinTodayCard.lowC}°</span>
+                  {/if}
+                </div>
+              </div>
+            </div>
+            {#if pinTodayCard}
+              <div class="readout-summary">{pinTodayCard.summary}</div>
+            {/if}
+            <div class="readout-grid">
               <div>
                 <span class="k">Wind</span>
                 <strong>
                   {#if pinWind}
-                    {pinWind.speedKnots.toFixed(0)} kt {compassDir(pinWind.fromDeg)}
+                    {Math.round(pinWind.speedKnots * 1.852)} km/h {compassDir(pinWind.fromDeg)}
                   {:else}
                     —
                   {/if}
@@ -1201,10 +1307,25 @@
                 <span class="k">6h Rain</span>
                 <strong>{pinSample.rain6HrMm.toFixed(1)} mm</strong>
               </div>
+              <div>
+                <span class="k">MSLP</span>
+                <strong>{pinSample.prmslHpa.toFixed(0)} hPa</strong>
+              </div>
             </div>
-            <div class="disclaimer">
-              Interpolated {modelResLabel} GFS model grid — not terrain-adjusted or station observations.
-              Addresses: LINZ (CC BY 4.0) &amp; G-NAF.
+            <div class="readout-foot">
+              <span class="disclaimer">
+                {modelResLabel} GFS model · not terrain-adjusted.
+              </span>
+              <button
+                type="button"
+                class="readout-fc-btn"
+                onclick={() => {
+                  if (playing) stopPlay();
+                  viewMode = "forecast";
+                }}
+              >
+                10-Day →
+              </button>
             </div>
           </div>
         {/if}
@@ -1238,23 +1359,35 @@
   <footer class="bottom-chrome">
     {#if viewMode === "map"}
     <div class="scrubber-bar">
-      <button
-        class="play-btn"
-        onclick={togglePlay}
-        aria-label={playing ? "Pause forecast playback" : "Play forecast playback"}
-        title={playing ? "Pause (Space)" : "Play (Space)"}
-      >
-        {#if playing}
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-            <rect x="3" y="2.5" width="3.8" height="11" rx="1" />
-            <rect x="9.2" y="2.5" width="3.8" height="11" rx="1" />
-          </svg>
-        {:else}
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-            <path d="M4 2.5a.8.8 0 0 1 1.22-.68l8.6 5.5a.8.8 0 0 1 0 1.36l-8.6 5.5A.8.8 0 0 1 4 13.5v-11Z" />
-          </svg>
-        {/if}
-      </button>
+      <div class="play-group">
+        <button
+          class="play-btn"
+          onclick={togglePlay}
+          aria-label={playing ? "Pause forecast playback" : "Play forecast playback"}
+          title={playing ? "Pause (Space)" : "Play (Space)"}
+        >
+          {#if playing}
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="2.5" width="3.8" height="11" rx="1" />
+              <rect x="9.2" y="2.5" width="3.8" height="11" rx="1" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <path d="M4 2.5a.8.8 0 0 1 1.22-.68l8.6 5.5a.8.8 0 0 1 0 1.36l-8.6 5.5A.8.8 0 0 1 4 13.5v-11Z" />
+            </svg>
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="speed-btn"
+          class:fast={playbackSpeed > 1}
+          onclick={cyclePlaybackSpeed}
+          title="Playback speed: {playbackSpeed}× (click to cycle 1× / 2× / 4×)"
+          aria-label="Playback speed {playbackSpeed}x"
+        >
+          {playbackSpeed}×
+        </button>
+      </div>
       <div class="scrubber-wrap">
         {#if manifest && pin && timelineSamples.length >= 2}
           <SpellBar
@@ -1301,10 +1434,8 @@
             step="0.1"
             value={hourFloat}
             oninput={handleScrubberInput}
-            onpointerup={() => {
-              snappedTick = null;
-              lastScrubTs = 0;
-            }}
+            onpointerup={handleScrubberRelease}
+            onpointercancel={handleScrubberRelease}
           />
           {#if snappedTick}
             <div class="snap-hint" style:left="{snappedTick.pct}%">
@@ -1316,7 +1447,6 @@
       {#if isStreaming}
         <span class="stream-badge">{loadedHours.length}/{totalExpectedFrames}</span>
       {/if}
-      <span class="hour-badge">{nzScrubberDayBadge}</span>
     </div>
     {/if}
 
@@ -1417,18 +1547,19 @@
   }
 
   .topbar {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 8px 14px;
+    gap: 10px;
+    padding: 7px 14px;
     background: #0f172a;
     border-bottom: 1px solid #1e293b;
     font-size: 13px;
-    flex-wrap: wrap;
   }
 
   .brand {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1436,6 +1567,72 @@
 
   .brand strong {
     white-space: nowrap;
+  }
+
+  .settings-toggle {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 30px;
+    background: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .settings-toggle:hover,
+  .settings-toggle.active {
+    background: #2563eb;
+    border-color: #60a5fa;
+    color: #ffffff;
+  }
+
+  .settings-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 12px;
+    z-index: 40;
+    width: 210px;
+    background: rgba(15, 23, 42, 0.96);
+    backdrop-filter: blur(10px);
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12.5px;
+    color: #e2e8f0;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+  }
+
+  .settings-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #94a3b8;
+  }
+
+  .settings-popover label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+
+  .settings-popover label.stride {
+    justify-content: space-between;
+  }
+
+  .settings-sep {
+    height: 1px;
+    background: rgba(148, 163, 184, 0.18);
+    margin: 2px 0;
   }
 
   .pill {
@@ -1451,23 +1648,8 @@
     color: #fecaca;
   }
 
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 12px;
-    color: #cbd5e1;
-  }
-
-  .controls label {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    cursor: pointer;
-  }
-
   .stride input {
-    width: 56px;
+    width: 82px;
   }
 
   .stage {
@@ -1531,6 +1713,118 @@
     font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     color: #93c5fd;
+  }
+
+  .map-time-chip {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 15;
+  }
+
+  .play-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .speed-btn {
+    height: 36px;
+    min-width: 34px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .speed-btn:hover {
+    background: #334155;
+    color: #ffffff;
+  }
+
+  .speed-btn.fast {
+    background: rgba(37, 99, 235, 0.28);
+    border-color: #60a5fa;
+    color: #93c5fd;
+  }
+
+  .readout-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+
+  .readout-wx-icon {
+    flex-shrink: 0;
+    display: inline-flex;
+  }
+
+  .readout-head-copy {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .readout-temp-big {
+    font-size: 17px;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .readout-sub {
+    font-size: 11px;
+    color: #94a3b8;
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .readout-summary {
+    font-size: 11.5px;
+    color: #cbd5e1;
+    margin-bottom: 8px;
+    line-height: 1.3;
+  }
+
+  .readout-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }
+
+  .readout-foot .disclaimer {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+  }
+
+  .readout-fc-btn {
+    background: rgba(37, 99, 235, 0.22);
+    color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, 0.4);
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .readout-fc-btn:hover {
+    background: #2563eb;
+    color: #ffffff;
   }
 
   .error-banner {
@@ -1944,33 +2238,6 @@
     color: #93c5fd;
   }
 
-  .hour-badge {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 13px;
-    min-width: 96px;
-    text-align: right;
-    color: #cbd5e1;
-  }
-
-  .layers-toggle {
-    display: none;
-    margin-left: auto;
-    background: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .layers-toggle.active {
-    background: #1d4ed8;
-    border-color: #3b82f6;
-    color: #ffffff;
-  }
-
   .seg-group {
     display: inline-flex;
     background: #1e293b;
@@ -2037,14 +2304,6 @@
     gap: 8px;
   }
 
-  .readout-temp {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
-    color: #facc15;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-
   .loc-pill-name {
     color: #fdba74;
     margin-right: 6px;
@@ -2099,34 +2358,12 @@
       display: none;
     }
 
-    .layers-toggle {
-      display: inline-flex;
-      align-items: center;
-    }
-
-    .controls {
-      display: none;
-    }
-
-    .controls.open {
-      display: flex;
-      flex-wrap: wrap;
-      position: absolute;
-      top: 100%;
-      right: 10px;
-      left: 10px;
-      z-index: 30;
-      background: rgba(15, 23, 42, 0.96);
-      backdrop-filter: blur(8px);
-      border: 1px solid #334155;
-      border-radius: 8px;
-      padding: 10px 12px;
-      gap: 10px 14px;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+    .map-time-chip {
+      top: 8px;
     }
 
     .pin-panel {
-      top: 8px;
+      top: 48px;
       left: 8px;
       width: min(320px, calc(100vw - 56px));
     }
@@ -2144,7 +2381,7 @@
     }
 
     .zoom-controls {
-      top: 8px;
+      top: 48px;
       right: 8px;
     }
 
@@ -2216,10 +2453,6 @@
   }
 
   @media (max-width: 520px) {
-    .hour-badge {
-      display: none;
-    }
-
     .tick.tick-alt .tick-lbl {
       display: none;
     }

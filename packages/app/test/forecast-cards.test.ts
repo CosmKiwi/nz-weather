@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildDailyForecastCards,
+  computeSunTimes,
   findNowSample,
+  interpolateHourlyTemp,
   pickWeatherIcon,
 } from "../src/time/forecast-cards.ts";
 import { buildSkySpells, type PointTimelineSample } from "../src/time/spells.ts";
@@ -49,6 +51,20 @@ describe("Daily forecast cards & Sky spells", () => {
     const now = findNowSample(samples, ISSUED_MS, "nz", NOW_MS);
     expect(now?.sample.hour).toBe(6);
     expect(now?.isNight).toBe(false);
+
+    // 24-hour temperature ribbon points (anchored 0..24) & interpolation
+    expect(today.hourlyTemps.map((p) => p.hourOfDay)).toEqual([0, 1, 7, 13, 19, 24]);
+    const midMorning = interpolateHourlyTemp(today.hourlyTemps, 10);
+    expect(midMorning?.tempC).toBeCloseTo((17.5 + 22.8) / 2, 2);
+
+    // Astronomical sunrise/sunset for Wellington on summer solstice (2026-12-21 NZDT)
+    const sun = computeSunTimes("2026-12-21", -41.2865, 174.7762, "Pacific/Auckland");
+    expect(sun.sunriseHour).not.toBeNull();
+    expect(sun.sunsetHour).not.toBeNull();
+    expect(sun.sunriseHour!).toBeGreaterThan(5.5);
+    expect(sun.sunriseHour!).toBeLessThan(6.1);
+    expect(sun.sunsetHour!).toBeGreaterThan(20.6);
+    expect(sun.sunsetHour!).toBeLessThan(21.2);
   });
 
   test("pickWeatherIcon classifies day & night sky and rain states", () => {

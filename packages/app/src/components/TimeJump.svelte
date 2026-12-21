@@ -110,28 +110,37 @@
 </script>
 
 <div class="time-jump" bind:this={containerEl}>
-  <button
-    class="valid-time-btn"
-    class:active={open}
-    onclick={() => (open ? closePopover() : openPopover())}
-    title="Jump to date/time (press T)"
-    aria-expanded={open}
-  >
-    <span class="cal-icon" aria-hidden="true">⏱</span>
-    <span>{validTimeLabel}</span>
-    <span class="caret" aria-hidden="true">▾</span>
-  </button>
-
-  {#if forecastWindow}
+  <div class="chip-pill" class:active={open}>
     <button
-      class="now-pill"
-      class:is-now={isAtNow}
-      onclick={handleNowClick}
-      title="Jump to current NZ time"
+      type="button"
+      class="valid-time-btn"
+      onclick={() => (open ? closePopover() : openPopover())}
+      title="Jump to any date or time (press T)"
+      aria-expanded={open}
     >
-      Now
+      <span class="time-text">{validTimeLabel}</span>
+      <svg class="edit-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M11.3 2.4a1.5 1.5 0 0 1 2.1 2.1L5.2 12.7l-3 .8.8-3 8.3-8.1Z" />
+      </svg>
     </button>
-  {/if}
+
+    {#if forecastWindow}
+      <span class="chip-divider" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="now-icon-btn"
+        class:is-now={isAtNow}
+        onclick={handleNowClick}
+        title={isAtNow ? "Viewing current time (Now)" : "Jump to current time (Now)"}
+        aria-label="Jump to Now"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" />
+          <path d="M8 4.6V8l2.3 1.4" />
+        </svg>
+      </button>
+    {/if}
+  </div>
 
   {#if open && forecastWindow}
     <div class="popover" role="dialog" aria-label="Jump to forecast time">
@@ -188,60 +197,84 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+  }
+
+  .chip-pill {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(15, 23, 42, 0.86);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+    overflow: hidden;
+  }
+
+  .chip-pill:hover,
+  .chip-pill.active {
+    border-color: #60a5fa;
   }
 
   .valid-time-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    background: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 3px 9px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .valid-time-btn:hover,
-  .valid-time-btn.active {
-    background: #273549;
-    border-color: #60a5fa;
-  }
-
-  .cal-icon {
-    font-size: 12px;
-    opacity: 0.85;
-  }
-
-  .caret {
-    font-size: 10px;
-    color: #94a3b8;
-  }
-
-  .now-pill {
-    background: #1e293b;
-    color: #cbd5e1;
-    border: 1px solid #334155;
-    border-radius: 999px;
-    padding: 3px 9px;
-    font-size: 11px;
+    gap: 7px;
+    background: transparent;
+    color: #f8fafc;
+    border: none;
+    padding: 6px 10px 6px 13px;
+    font-size: 13px;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     cursor: pointer;
   }
 
-  .now-pill:hover {
-    border-color: #60a5fa;
+  .valid-time-btn:hover {
+    background: rgba(30, 41, 59, 0.65);
+  }
+
+  .time-text {
+    letter-spacing: 0.01em;
+  }
+
+  .edit-icon {
+    color: #93c5fd;
+    flex-shrink: 0;
+    opacity: 0.9;
+  }
+
+  .valid-time-btn:hover .edit-icon,
+  .chip-pill.active .edit-icon {
+    color: #ffffff;
+    opacity: 1;
+  }
+
+  .chip-divider {
+    width: 1px;
+    height: 16px;
+    background: rgba(148, 163, 184, 0.25);
+  }
+
+  .now-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: #94a3b8;
+    border: none;
+    padding: 6px 11px 6px 9px;
+    cursor: pointer;
+  }
+
+  .now-icon-btn:hover {
+    background: rgba(30, 41, 59, 0.7);
     color: #ffffff;
   }
 
-  .now-pill.is-now {
-    background: #166534;
-    border-color: #22c55e;
-    color: #dcfce7;
+  .now-icon-btn.is-now {
+    color: #4ade80;
+    background: rgba(22, 101, 52, 0.35);
   }
 
   .popover {
