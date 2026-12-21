@@ -35,14 +35,14 @@ const WASM_PATH = join(
 initSync({ module: readFileSync(WASM_PATH) });
 
 const INPUT_PATH = process.argv[2] ?? join(REPO_ROOT, "out/ne_10m_land.geojson");
-const VW_TOLERANCE = Number(process.argv[3] ?? "0.0008");
-const MIN_EXTENT_DEG = 0.08; // drop islets smaller than ~8 km across
+const VW_TOLERANCE = Number(process.argv[3] ?? "0.002");
+const MIN_EXTENT_DEG = 0.10; // drop islets smaller than ~10 km across
 
-// NZ + Tasman clip box (slightly padded beyond 150..190 / -52..-28 so clipped borders sit outside frame)
-const CLIP_MIN_X = 149.5;
+// Unified ANZ clip box (109.5°E..190.5°E, -52.5°S..-9.5°S) covering nz, au-east, and au-west
+const CLIP_MIN_X = 109.5;
 const CLIP_MIN_Y = -52.5;
 const CLIP_MAX_X = 190.5;
-const CLIP_MAX_Y = -27.5;
+const CLIP_MAX_Y = -9.5;
 
 type Ring = Array<[number, number]>;
 

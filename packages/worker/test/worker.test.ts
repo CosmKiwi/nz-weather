@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
-import { encodeCWX1, NZ_REGION, STANDARD_VARIABLES, type WeatherManifest } from "@cosmkiwi/nz-weather";
+import {
+  AU_EAST_REGION,
+  encodeCWX1,
+  EXTENDED_VARIABLES,
+  NZ_REGION,
+  STANDARD_VARIABLES,
+  type WeatherManifest,
+} from "@cosmkiwi/nz-weather";
 import worker, { type R2BucketLike, type R2ObjectLike, type R2ObjectMetaLike } from "../src/index.ts";
 
 interface MockEntry {
@@ -441,5 +448,93 @@ describe("nz-weather Cloudflare Worker", () => {
     await worker.fetch(new Request("https://cosm.kiwi/nz-weather/assets/app.js"), env);
     await worker.fetch(new Request("https://cosm.kiwi/nz-weather/og-preview.jpg"), env);
     expect(assetRequests).toEqual(["/", "/assets/app.js", "/og-preview.jpg"]);
+  });
+
+  test("serves 6-plane extended CWX1 (tmp2mC, tcdcPct) and auto-detects AU East region", async () => {
+    const { width, height } = AU_EAST_REGION.grid;
+    const n = width * height;
+    const rawFrame = encodeCWX1({
+      width,
+      height,
+      forecastHour: 6,
+      validEpochSec: 1797660000n,
+      prmsl: new Float32Array(n).fill(1014.2),
+      u10: new Float32Array(n).fill(3.0),
+      v10: new Float32Array(n).fill(-4.0),
+      apcp: new Float32Array(n).fill(0.4),
+      tmp2m: new Float32Array(n).fill(24.6),
+      tcdc: new Float32Array(n).fill(35),
+    });
+    const gz = new Uint8Array(gzipSync(rawFrame));
+    const auManifest: WeatherManifest = {
+      schemaVersion: "1.0",
+      region: AU_EAST_REGION.id,
+      source: {
+        model: "NOAA GFS 0.25deg",
+        provider: "NOAA/NCEP",
+        bucket: "noaa-gfs-bdp-pds",
+        license: "Public Domain",
+        resolutionDeg: 0.25,
+        disclaimer: "test",
+      },
+      processing: {
+        packerVersion: "0.2.1",
+        sourceFormat: "GRIB2",
+        rowOrderTransform: "north-to-south-to-south-to-north",
+        longitudeTransform: AU_EAST_REGION.longitudeTransform,
+        precipitationNormalization: "3-hour-incremental",
+        sourceObjectPrefix: "gfs.20261219/00/atmos/",
+      },
+      runId: "20261219T00Z",
+      issuedAt: "2026-12-19T00:00:00Z",
+      updatedAt: "2026-12-19T04:00:00Z",
+      expiresAt: "2099-01-01T00:00:00Z",
+      cadenceHours: 3,
+      precipBucketHours: 3,
+      grid: AU_EAST_REGION.grid,
+      variables: EXTENDED_VARIABLES,
+      artifactPrefix: "20261219T00Z",
+      frames: [
+        {
+          hour: 6,
+          validAt: "2026-12-19T06:00:00Z",
+          path: "20261219T00Z/f006.bin",
+          sourceObjectKey: "gfs.20261219/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+          bytes: rawFrame.byteLength,
+          sha256: "test",
+          wireBytes: gz.byteLength,
+          contentEncoding: "gzip",
+        },
+      ],
+      bundle: null,
+    };
+
+    const env = {
+      WEATHER_BUCKET: makeMockBucket({
+        "data/au-east/manifest.json": {
+          data: new TextEncoder().encode(JSON.stringify(auManifest)),
+          contentType: "application/json; charset=utf-8",
+        },
+        "data/au-east/20261219T00Z/f006.bin": {
+          data: gz,
+          contentEncoding: "gzip",
+        },
+      }),
+    };
+
+    // Sydney (-33.87, 151.21) auto-detects au-east and returns tmp2mC + tcdcPct
+    const res = await worker.fetch(
+      new Request("https://cosm.kiwi/nz-weather/api/point?lat=-33.87&lon=151.21&hour=6"),
+      env,
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      region: string;
+      estimate: { tmp2mC?: number; tcdcPct?: number; prmslHpa: number };
+    };
+    expect(json.region).toBe("AU_EAST");
+    expect(json.estimate.prmslHpa).toBeCloseTo(1014.2, 1);
+    expect(json.estimate.tmp2mC).toBeCloseTo(24.6, 1);
+    expect(json.estimate.tcdcPct).toBe(35);
   });
 });

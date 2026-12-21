@@ -18,7 +18,20 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const INPUT_PATH =
   process.argv[2] ?? join(REPO_ROOT, "out/ne_10m_populated_places_simple.geojson");
 
-const TIER1 = new Set(["Auckland", "Wellington", "Christchurch", "Dunedin", "Sydney"]);
+const TIER1 = new Set([
+  "Auckland",
+  "Wellington",
+  "Christchurch",
+  "Dunedin",
+  "Sydney",
+  "Melbourne",
+  "Brisbane",
+  "Adelaide",
+  "Hobart",
+  "Perth",
+  "Darwin",
+  "Canberra",
+]);
 const TIER2 = new Set([
   "Whangarei",
   "Hamilton",
@@ -35,6 +48,16 @@ const TIER2 = new Set([
   "Waitangi",
   "Newcastle",
   "Gold Coast",
+  "Cairns",
+  "Townsville",
+  "Alice Springs",
+  "Broome",
+  "Kalgoorlie",
+  "Geraldton",
+  "Albany",
+  "Launceston",
+  "Geelong",
+  "Wollongong",
 ]);
 const TIER3 = new Set([
   "Kaitaia",
@@ -59,9 +82,23 @@ const TIER3 = new Set([
   "Te Anau",
   "Gore",
   "Oban",
-  "Wollongong",
   "Coffs Harbour",
   "Port Macquarie",
+  "Rockhampton",
+  "Mackay",
+  "Toowoomba",
+  "Bendigo",
+  "Ballarat",
+  "Albury",
+  "Wagga Wagga",
+  "Port Augusta",
+  "Mount Gambier",
+  "Bunbury",
+  "Port Hedland",
+  "Karratha",
+  "Esperance",
+  "Katherine",
+  "Tennant Creek",
 ]);
 
 interface PlaceRow {
@@ -88,7 +125,7 @@ for (const f of fc.features) {
   if (!name || seen.has(name)) continue;
   const [lon0, lat] = f.geometry.coordinates;
   const lon = lon0 < 0 ? lon0 + 360 : lon0;
-  if (lon < 150 || lon > 190 || lat < -52 || lat > -28) continue;
+  if (lon < 110 || lon > 190 || lat < -52 || lat > -10) continue;
 
   let tier: 1 | 2 | 3 | null = null;
   if (TIER1.has(name)) tier = 1;

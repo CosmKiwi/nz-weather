@@ -10,6 +10,30 @@ export function convertPrmslPaToHpa(prmslPa: Float32Array): Float32Array {
   return out;
 }
 
+/**
+ * Converts NOAA GFS 2-m air temperature (`TMP:2 m above ground`) from Kelvin to Celsius.
+ */
+export function convertTmpKelvinToCelsius(tmpK: Float32Array): Float32Array {
+  const out = new Float32Array(tmpK.length);
+  for (let i = 0; i < tmpK.length; i++) {
+    const v = tmpK[i]!;
+    out[i] = Number.isFinite(v) ? v - 273.15 : Number.NaN;
+  }
+  return out;
+}
+
+/**
+ * Normalizes NOAA GFS total cloud cover (`TCDC:entire atmosphere`) to `[0, 100]` percent.
+ */
+export function normalizeTcdcPct(tcdc: Float32Array): Float32Array {
+  const out = new Float32Array(tcdc.length);
+  for (let i = 0; i < tcdc.length; i++) {
+    const v = tcdc[i]!;
+    out[i] = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : Number.NaN;
+  }
+  return out;
+}
+
 const NEGATIVE_DELTA_WARN_THRESHOLD_MM = -0.05;
 
 export interface NormalizeApcpOptions {

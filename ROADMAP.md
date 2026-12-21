@@ -24,12 +24,12 @@
 
 ---
 
-## `v0.2.2` — Packer Speed, Temp/Cloud Planes, Multi-Region Profiles & npm Packaging (In Progress)
+## `v0.2.2` — Packer Speed, Temp/Cloud Planes, Multi-Region Profiles & npm Packaging (Ready to Ship)
 
-- [ ] **In-Memory `grib2-crop batch` Mode:** Stream GRIB2 slices via stdin/stdout (`grib::from_bytes()`) with parameterized crop flags (`--lon-min`, `--lat-min`, `--width`, `--height`) to eliminate ~320 process spawns and temp `.grib2` disk I/O per run.
-- [ ] **Add `TMP:2 m above ground` & `TCDC:entire atmosphere` to `CWX1`:** Leverage `CWX1`'s dynamic `varCount` / plane table (`tmp2m` as `int16` 0.1 °C, `tcdc` as `uint8` 0–100% cloud cover — ~+10 KB/frame gz) while keeping `decodeCWX1()` 100% backwards-compatible with 4-plane v0.1 frames and `golden-2x2.cwx1`. Expose `tmp2mC` and `tcdcPct` in `/api/point` and `/mcp`.
-- [ ] **Regional Profiles & Backwards-Compatible R2 Layout:** Add `nz` (`150°E..190°E, -52°S..-28°S`, `161×97`), `au-east` (`132°E..160°E, -46°S..-18°S`, `113×113`), and `au-west` (`110°E..138°E, -38°S..-10°S`, `113×113`, 6° overlap with `au-east`). Serve under `data/{region}/manifest.json` while keeping `data/manifest.json` aliased to `nz`. Extend Natural Earth 1:10m coastline & places compilers across `110°E..190°E`.
-- [ ] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]`) and add `THIRD_PARTY_NOTICES.md`.
+- [x] **In-Memory `grib2-crop batch` Mode:** Stream GRIB2 slices via stdin/stdout (`grib::from_bytes()`) with parameterized crop flags (`--lon-min`, `--lat-min`, `--width`, `--height`) to eliminate ~320 process spawns and temp `.grib2` disk I/O per run.
+- [x] **Add `TMP:2 m above ground` & `TCDC:entire atmosphere` to `CWX1`:** Leverage `CWX1`'s dynamic `varCount` / plane table (`tmp2m` as `int16` 0.1 °C, `tcdc` as `uint8` 0–100% cloud cover) while keeping `decodeCWX1()` 100% backwards-compatible with 4-plane v0.1 frames and `golden-2x2.cwx1`. Expose `tmp2mC` and `tcdcPct` in `/api/point` and `/mcp`.
+- [x] **Regional Profiles & Backwards-Compatible R2 Layout:** Add `nz` (`150°E..190°E, -52°S..-28°S`, `161×97`), `au-east` (`132°E..160°E, -46°S..-18°S`, `113×113`), and `au-west` (`110°E..138°E, -38°S..-10°S`, `113×113`, 6° overlap with `au-east`). Serve under `data/{region}/manifest.json` while keeping `data/manifest.json` aliased to `nz`. Extend Natural Earth 1:10m coastline & places compilers across `110°E..190°E`.
+- [x] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]`) and add `THIRD_PARTY_NOTICES.md`.
 
 ---
 

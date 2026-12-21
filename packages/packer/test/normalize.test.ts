@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { convertPrmslPaToHpa, normalizeApcpTo3Hr } from "../src/normalize.ts";
+import {
+  convertPrmslPaToHpa,
+  convertTmpKelvinToCelsius,
+  normalizeApcpTo3Hr,
+  normalizeTcdcPct,
+} from "../src/normalize.ts";
 
 describe("convertPrmslPaToHpa", () => {
   test("converts Pascals to hectopascals and preserves NaN", () => {
@@ -8,6 +13,22 @@ describe("convertPrmslPaToHpa", () => {
     expect(out[1]).toBeCloseTo(985.4, 2);
     expect(Number.isNaN(out[2])).toBe(true);
     expect(Number.isNaN(out[3])).toBe(true);
+  });
+});
+
+describe("convertTmpKelvinToCelsius & normalizeTcdcPct", () => {
+  test("converts Kelvin to Celsius and clamps TCDC to [0, 100] preserving NaN", () => {
+    const temps = convertTmpKelvinToCelsius(new Float32Array([273.15, 293.65, Number.NaN]));
+    expect(temps[0]).toBeCloseTo(0, 2);
+    expect(temps[1]).toBeCloseTo(20.5, 2);
+    expect(Number.isNaN(temps[2])).toBe(true);
+
+    const clouds = normalizeTcdcPct(new Float32Array([-5, 0, 62.4, 105, Number.NaN]));
+    expect(clouds[0]).toBe(0);
+    expect(clouds[1]).toBe(0);
+    expect(clouds[2]).toBeCloseTo(62.4, 2);
+    expect(clouds[3]).toBe(100);
+    expect(Number.isNaN(clouds[4])).toBe(true);
   });
 });
 

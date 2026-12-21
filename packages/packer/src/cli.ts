@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { getRegionProfile, NZ_REGION, type RegionProfile } from "@cosmkiwi/nz-weather";
 import { findLatestAvailableGfsCycle } from "./fetch.ts";
 import { packGfsRun } from "./pack.ts";
 import { publishRunToR2, readR2ConfigFromEnv } from "./publish-r2.ts";
@@ -6,7 +7,8 @@ import { publishRunToR2, readR2ConfigFromEnv } from "./publish-r2.ts";
 function parseArgs(argv: string[]) {
   let maxHour = 240;
   let concurrency = 6;
-  let outDir = join(import.meta.dir, "..", "..", "..", "out", "run");
+  let outDir: string | null = null;
+  let region: RegionProfile = NZ_REGION;
   let writeBr = false;
   let writeBundle = false;
   let publishR2 = false;
@@ -18,6 +20,13 @@ function parseArgs(argv: string[]) {
       maxHour = Number.parseInt(argv[++i]!, 10);
     } else if (arg === "--concurrency" && argv[i + 1]) {
       concurrency = Number.parseInt(argv[++i]!, 10);
+    } else if (arg === "--region" && argv[i + 1]) {
+      const slug = argv[++i]!;
+      const resolved = getRegionProfile(slug);
+      if (!resolved) {
+        throw new Error(`Unknown --region "${slug}" (expected nz, au-east, or au-west)`);
+      }
+      region = resolved;
     } else if (arg === "--out" && argv[i + 1]) {
       outDir = argv[++i]!;
     } else if (arg === "--write-br") {
@@ -33,13 +42,31 @@ function parseArgs(argv: string[]) {
       }
     }
   }
-  return { maxHour, concurrency, outDir, writeBr, writeBundle, publishR2, r2Encoding };
+  const resolvedOutDir =
+    outDir ??
+    join(
+      import.meta.dir,
+      "..",
+      "..",
+      "..",
+      "out",
+      region.slug === "nz" ? "run" : `run-${region.slug}`,
+    );
+  return {
+    maxHour,
+    concurrency,
+    region,
+    outDir: resolvedOutDir,
+    writeBr,
+    writeBundle,
+    publishR2,
+    r2Encoding,
+  };
 }
 
 async function main() {
-  const { maxHour, concurrency, outDir, writeBr, writeBundle, publishR2, r2Encoding } = parseArgs(
-    process.argv.slice(2),
-  );
+  const { maxHour, concurrency, region, outDir, writeBr, writeBundle, publishR2, r2Encoding } =
+    parseArgs(process.argv.slice(2));
   const { dateYmd, cycleHh } = await findLatestAvailableGfsCycle(new Date(), fetch, maxHour);
 
   const hours: number[] = [];
@@ -48,13 +75,14 @@ async function main() {
   }
 
   console.log(
-    `Packing NOAA GFS ${dateYmd}T${cycleHh}Z (${hours.length} frames: f000..f${String(maxHour).padStart(3, "0")}, concurrency=${concurrency})`,
+    `Packing NOAA GFS ${dateYmd}T${cycleHh}Z [${region.slug}] (${hours.length} frames: f000..f${String(maxHour).padStart(3, "0")}, concurrency=${concurrency})`,
   );
   const manifest = await packGfsRun({
     dateYmd,
     cycleHh,
     hours,
     outDir,
+    region,
     concurrency,
     writeBrotliSidecar: writeBr,
     writeBundle,

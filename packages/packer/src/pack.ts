@@ -1,18 +1,25 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import {
   encodeCWX1,
+  EXTENDED_VARIABLES,
   NZ_REGION,
-  STANDARD_VARIABLES,
   type BundleEntry,
   type FrameEntry,
+  type GridSpec,
+  type RegionProfile,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
 import { fetchGrib2Range, fetchIdxText, gfsObjectKey } from "./fetch.ts";
 import { parseGfsIdx, selectShortIntervalApcp, selectWeatherTargets, type IdxEntry } from "./idx.ts";
-import { convertPrmslPaToHpa, normalizeApcpTo3Hr } from "./normalize.ts";
+import {
+  convertPrmslPaToHpa,
+  convertTmpKelvinToCelsius,
+  normalizeApcpTo3Hr,
+  normalizeTcdcPct,
+} from "./normalize.ts";
 
 const PACKER_VERSION = "0.2.1";
 const BINARY_NAME = process.platform === "win32" ? "grib2-crop.exe" : "grib2-crop";
@@ -42,47 +49,165 @@ interface RawDecodedHour {
   readonly v10: Float32Array;
   readonly apcpRaw: Float32Array | null;
   readonly apcpIntervalHours: number | null;
+  readonly tmp2mC: Float32Array;
+  readonly tcdcPct: Float32Array;
 }
 
-async function decodeAndCrop(
-  gribBytes: Uint8Array,
-  tmpDir: string,
-  tag: string,
-): Promise<{ grid: Float32Array; meta: Grib2CropMeta }> {
-  const gribPath = join(tmpDir, `${tag}.grib2`);
-  const f32Path = join(tmpDir, `${tag}.f32`);
-  await Bun.write(gribPath, gribBytes);
+/**
+ * Buffered byte reader over a Bun `ReadableStream<Uint8Array>` for reading exact
+ * length-prefixed responses from a long-lived `grib2-crop batch` worker process.
+ */
+class StreamByteReader {
+  private reader: { read(): Promise<{ value?: Uint8Array; done: boolean }> };
+  private chunks: Uint8Array[] = [];
+  private buffered = 0;
 
-  const proc = Bun.spawn([GRIB2_CROP_BIN, "crop", gribPath, f32Path], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (exitCode !== 0) {
-    throw new Error(`grib2-crop failed for ${tag} (exit ${exitCode}): ${stderr}`);
+  constructor(stream: { getReader(): { read(): Promise<{ value?: Uint8Array; done: boolean }> } }) {
+    this.reader = stream.getReader();
   }
-  const diags = JSON.parse(stdout) as Grib2CropMeta[];
-  const meta = diags[0];
-  if (!meta) {
-    throw new Error(`grib2-crop returned no submessages for ${tag}`);
+
+  async readExact(n: number): Promise<Uint8Array> {
+    while (this.buffered < n) {
+      const { value, done } = await this.reader.read();
+      if (done) {
+        throw new Error(`Unexpected EOF from grib2-crop batch (needed ${n}B, had ${this.buffered}B)`);
+      }
+      if (value && value.byteLength > 0) {
+        this.chunks.push(value);
+        this.buffered += value.byteLength;
+      }
+    }
+    const out = new Uint8Array(n);
+    let offset = 0;
+    while (offset < n) {
+      const head = this.chunks[0]!;
+      const take = Math.min(head.byteLength, n - offset);
+      out.set(head.subarray(0, take), offset);
+      offset += take;
+      this.buffered -= take;
+      if (take === head.byteLength) {
+        this.chunks.shift();
+      } else {
+        this.chunks[0] = head.subarray(take);
+      }
+    }
+    return out;
   }
-  const raw = new Uint8Array(await Bun.file(f32Path).arrayBuffer());
-  const grid = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
-  return { grid, meta };
+
+  async readU32LE(): Promise<number> {
+    const b = await this.readExact(4);
+    return new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true);
+  }
+}
+
+/**
+ * Single long-lived `grib2-crop batch` process communicating via binary length-prefixed
+ * stdin/stdout frames (zero temp `.grib2` files, zero per-slice process spawn overhead).
+ */
+class Grib2BatchWorker {
+  private proc: ReturnType<typeof Bun.spawn>;
+  private reader: StreamByteReader;
+  private chain: Promise<unknown> = Promise.resolve();
+  private textDecoder = new TextDecoder();
+
+  constructor(grid: GridSpec) {
+    this.proc = Bun.spawn(
+      [
+        GRIB2_CROP_BIN,
+        "batch",
+        "--lon-min",
+        String(grid.lonMin),
+        "--lat-min",
+        String(grid.latMin),
+        "--width",
+        String(grid.width),
+        "--height",
+        String(grid.height),
+      ],
+      {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    );
+    this.reader = new StreamByteReader(this.proc.stdout as ReadableStream<Uint8Array>);
+  }
+
+  decode(gribBytes: Uint8Array, tag: string): Promise<{ grid: Float32Array; meta: Grib2CropMeta }> {
+    const run = this.chain.then(() => this.decodeSerial(gribBytes, tag));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  private async decodeSerial(
+    gribBytes: Uint8Array,
+    tag: string,
+  ): Promise<{ grid: Float32Array; meta: Grib2CropMeta }> {
+    const stdin = this.proc.stdin as import("bun").FileSink;
+    const lenBuf = new Uint8Array(4);
+    new DataView(lenBuf.buffer).setUint32(0, gribBytes.byteLength, true);
+    stdin.write(lenBuf);
+    stdin.write(gribBytes);
+    await stdin.flush();
+
+    const statusBytes = await this.reader.readExact(1);
+    if (statusBytes[0] !== 0) {
+      const errLen = await this.reader.readU32LE();
+      const errMsg = this.textDecoder.decode(await this.reader.readExact(errLen));
+      throw new Error(`grib2-crop batch failed for ${tag}: ${errMsg}`);
+    }
+
+    const metaLen = await this.reader.readU32LE();
+    const metaJson = this.textDecoder.decode(await this.reader.readExact(metaLen));
+    const meta = JSON.parse(metaJson) as Grib2CropMeta;
+
+    const f32Len = await this.reader.readU32LE();
+    const raw = await this.reader.readExact(f32Len);
+    // Copy into aligned ArrayBuffer for Float32Array safety
+    const aligned = new ArrayBuffer(raw.byteLength);
+    new Uint8Array(aligned).set(raw);
+    const grid = new Float32Array(aligned);
+    return { grid, meta };
+  }
+
+  async close(): Promise<void> {
+    try {
+      const stdin = this.proc.stdin as import("bun").FileSink;
+      stdin.write(new Uint8Array(4)); // length 0 -> clean exit
+      await stdin.end();
+    } catch {
+      // Process may already have exited
+    }
+    await this.proc.exited;
+  }
+}
+
+class Grib2BatchPool {
+  private workers: Grib2BatchWorker[];
+  private rr = 0;
+
+  constructor(grid: GridSpec, size: number) {
+    this.workers = Array.from({ length: Math.max(1, size) }, () => new Grib2BatchWorker(grid));
+  }
+
+  decode(gribBytes: Uint8Array, tag: string): Promise<{ grid: Float32Array; meta: Grib2CropMeta }> {
+    const w = this.workers[this.rr++ % this.workers.length]!;
+    return w.decode(gribBytes, tag);
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(this.workers.map((w) => w.close()));
+  }
 }
 
 async function fetchAndCropVar(
   objectKey: string,
   entry: IdxEntry,
-  tmpDir: string,
+  pool: Grib2BatchPool,
   tag: string,
 ): Promise<{ grid: Float32Array; meta: Grib2CropMeta; wireBytes: number }> {
   const fetched = await fetchGrib2Range(objectKey, entry);
-  const { grid, meta } = await decodeAndCrop(fetched.bytes, tmpDir, tag);
+  const { grid, meta } = await pool.decode(fetched.bytes, tag);
   return { grid, meta, wireBytes: fetched.bytes.byteLength };
 }
 
@@ -90,7 +215,8 @@ async function fetchRawHour(
   dateYmd: string,
   cycleHh: string,
   hour: number,
-  tmpDir: string,
+  pool: Grib2BatchPool,
+  cellCount: number,
 ): Promise<RawDecodedHour> {
   const fff = String(hour).padStart(3, "0");
   const objectKey = gfsObjectKey(dateYmd, cycleHh, hour);
@@ -103,14 +229,22 @@ async function fetchRawHour(
 
   const apcpEntry = selectShortIntervalApcp(targets.apcpAll, hour);
 
-  const [prmslRes, u10Res, v10Res, apcpRes] = await Promise.all([
-    fetchAndCropVar(objectKey, targets.prmsl, tmpDir, `f${fff}_prmsl`),
-    fetchAndCropVar(objectKey, targets.u10, tmpDir, `f${fff}_u10`),
-    fetchAndCropVar(objectKey, targets.v10, tmpDir, `f${fff}_v10`),
+  const [prmslRes, u10Res, v10Res, apcpRes, tmpRes, tcdcRes] = await Promise.all([
+    fetchAndCropVar(objectKey, targets.prmsl, pool, `f${fff}_prmsl`),
+    fetchAndCropVar(objectKey, targets.u10, pool, `f${fff}_u10`),
+    fetchAndCropVar(objectKey, targets.v10, pool, `f${fff}_v10`),
     apcpEntry
-      ? fetchAndCropVar(objectKey, apcpEntry, tmpDir, `f${fff}_apcp`)
+      ? fetchAndCropVar(objectKey, apcpEntry, pool, `f${fff}_apcp`)
+      : Promise.resolve(null),
+    targets.tmp2m
+      ? fetchAndCropVar(objectKey, targets.tmp2m, pool, `f${fff}_tmp2m`)
+      : Promise.resolve(null),
+    targets.tcdc
+      ? fetchAndCropVar(objectKey, targets.tcdc, pool, `f${fff}_tcdc`)
       : Promise.resolve(null),
   ]);
+
+  const nanGrid = () => new Float32Array(cellCount).fill(Number.NaN);
 
   return {
     hour,
@@ -120,6 +254,8 @@ async function fetchRawHour(
     v10: v10Res.grid,
     apcpRaw: apcpRes ? apcpRes.grid : null,
     apcpIntervalHours: apcpRes ? apcpRes.meta.temporal.stat_time_range_length : null,
+    tmp2mC: tmpRes ? convertTmpKelvinToCelsius(tmpRes.grid) : nanGrid(),
+    tcdcPct: tcdcRes ? normalizeTcdcPct(tcdcRes.grid) : nanGrid(),
   };
 }
 
@@ -176,6 +312,7 @@ export interface PackRunOptions {
   readonly cycleHh: string;
   readonly hours: readonly number[];
   readonly outDir: string;
+  readonly region?: RegionProfile;
   readonly concurrency?: number;
   readonly writeBrotliSidecar?: boolean;
   readonly writeBundle?: boolean;
@@ -187,6 +324,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     cycleHh,
     hours,
     outDir,
+    region = NZ_REGION,
     concurrency = 6,
     writeBrotliSidecar = false,
     writeBundle = false,
@@ -195,9 +333,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   const tRun0 = performance.now();
   const runId = `${dateYmd}T${cycleHh}Z`;
   const runDir = join(outDir, runId);
-  const tmpDir = join(outDir, ".tmp", runId);
   mkdirSync(runDir, { recursive: true });
-  mkdirSync(tmpDir, { recursive: true });
 
   const issuedDate = new Date(
     Date.UTC(
@@ -212,18 +348,21 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   const issuedEpochSec = BigInt(Math.floor(issuedDate.getTime() / 1000));
   const expiresDate = new Date(issuedDate.getTime() + 12 * 3600 * 1000);
 
-  const { width, height } = NZ_REGION.grid;
+  const { width, height } = region.grid;
   const cellCount = width * height;
   const sortedHours = [...hours].sort((a, b) => a - b);
   const units = groupIntoSixHourUnits(sortedHours);
 
   const packedFrames = new Map<number, { entry: FrameEntry; bytes: Uint8Array }>();
+  const pool = new Grib2BatchPool(region.grid, Math.min(4, Math.max(1, concurrency)));
 
   try {
     await runWithConcurrency(units, concurrency, async (unit) => {
       const tUnit0 = performance.now();
       // Fetch both hours in the 6-hour unit in parallel
-      const raws = await Promise.all(unit.map((h) => fetchRawHour(dateYmd, cycleHh, h, tmpDir)));
+      const raws = await Promise.all(
+        unit.map((h) => fetchRawHour(dateYmd, cycleHh, h, pool, cellCount)),
+      );
 
       let prev3HrApcp: Float32Array | null = null;
       for (const raw of raws) {
@@ -254,6 +393,8 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
           u10: raw.u10,
           v10: raw.v10,
           apcp: apcp3Hr,
+          tmp2m: raw.tmp2mC,
+          tcdc: raw.tcdcPct,
         });
 
         const sha256 = createHash("sha256").update(cwx1Bytes).digest("hex");
@@ -288,10 +429,10 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
 
       const elapsedMs = Math.round(performance.now() - tUnit0);
       const label = unit.map((h) => `f${String(h).padStart(3, "0")}`).join("+");
-      console.log(`[pack] ${label.padEnd(9)} done in ${elapsedMs}ms`);
+      console.log(`[pack:${region.slug}] ${label.padEnd(9)} done in ${elapsedMs}ms`);
     });
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    await pool.close();
   }
 
   const frames: FrameEntry[] = [];
@@ -336,13 +477,13 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
       hours: sortedHours,
     };
     console.log(
-      `[bundle] ${bundlePath} | raw=${(concat.byteLength / 1024 / 1024).toFixed(2)} MB${bundleWireBytes !== undefined ? ` | br=${(bundleWireBytes / 1024 / 1024).toFixed(2)} MB` : ""}`,
+      `[bundle:${region.slug}] ${bundlePath} | raw=${(concat.byteLength / 1024 / 1024).toFixed(2)} MB${bundleWireBytes !== undefined ? ` | br=${(bundleWireBytes / 1024 / 1024).toFixed(2)} MB` : ""}`,
     );
   }
 
   const manifest: WeatherManifest = {
     schemaVersion: "1.0",
-    region: NZ_REGION.id,
+    region: region.id,
     source: {
       model: "NOAA GFS 0.25deg",
       provider: "NOAA/NCEP",
@@ -356,7 +497,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
       packerVersion: PACKER_VERSION,
       sourceFormat: "GRIB2",
       rowOrderTransform: "north-to-south-to-south-to-north",
-      longitudeTransform: NZ_REGION.longitudeTransform,
+      longitudeTransform: region.longitudeTransform,
       precipitationNormalization: "3-hour-incremental",
       sourceObjectPrefix: `gfs.${dateYmd}/${cycleHh}/atmos/`,
     },
@@ -366,8 +507,8 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     expiresAt: expiresDate.toISOString(),
     cadenceHours: 3,
     precipBucketHours: 3,
-    grid: NZ_REGION.grid,
-    variables: STANDARD_VARIABLES,
+    grid: region.grid,
+    variables: EXTENDED_VARIABLES,
     artifactPrefix: runId,
     frames,
     bundle,
@@ -377,7 +518,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   await Bun.write(manifestPath, JSON.stringify(manifest, null, 2));
   const totalSec = ((performance.now() - tRun0) / 1000).toFixed(1);
   console.log(
-    `\nWrote manifest -> ${manifestPath} (${frames.length} frames, total ${(totalBytes / 1024 / 1024).toFixed(2)} MB, ${totalSec}s)`,
+    `\nWrote manifest [${region.slug}] -> ${manifestPath} (${frames.length} frames, total ${(totalBytes / 1024 / 1024).toFixed(2)} MB, ${totalSec}s)`,
   );
   return manifest;
 }
