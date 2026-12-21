@@ -1317,7 +1317,7 @@
       {#if manifest}
         <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
         {#if isStale}
-          <span class="pill stale">Stale (&gt;12h)</span>
+          <span class="pill stale">Stale (&gt;15h)</span>
         {/if}
       {/if}
       {#if viewMode === "map"}

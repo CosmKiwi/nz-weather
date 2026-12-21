@@ -349,7 +349,8 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     ),
   );
   const issuedEpochSec = BigInt(Math.floor(issuedDate.getTime() / 1000));
-  const expiresDate = new Date(issuedDate.getTime() + 12 * 3600 * 1000);
+  // NOAA GFS takes ~4h 45m to publish f240; 15h from cycle init gives ~4h buffer for cron jitter
+  const expiresDate = new Date(issuedDate.getTime() + 15 * 3600 * 1000);
 
   const { width, height } = region.grid;
   const cellCount = width * height;
