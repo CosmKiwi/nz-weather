@@ -359,7 +359,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.1" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.2" },
         capabilities: { tools: {} },
       },
     });

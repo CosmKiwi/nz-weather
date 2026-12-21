@@ -21,7 +21,7 @@ import {
   normalizeTcdcPct,
 } from "./normalize.ts";
 
-const PACKER_VERSION = "0.2.1";
+const PACKER_VERSION = "0.2.2";
 const BINARY_NAME = process.platform === "win32" ? "grib2-crop.exe" : "grib2-crop";
 const GRIB2_CROP_BIN = join(
   import.meta.dir,
@@ -111,6 +111,7 @@ class Grib2BatchWorker {
   private textDecoder = new TextDecoder();
 
   constructor(grid: GridSpec) {
+    const step = Math.max(1, Math.round(grid.dx / 0.25));
     this.proc = Bun.spawn(
       [
         GRIB2_CROP_BIN,
@@ -123,6 +124,8 @@ class Grib2BatchWorker {
         String(grid.width),
         "--height",
         String(grid.height),
+        "--step",
+        String(step),
       ],
       {
         stdin: "pipe",
@@ -485,13 +488,18 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     schemaVersion: "1.0",
     region: region.id,
     source: {
-      model: "NOAA GFS 0.25deg",
+      model:
+        region.grid.dx === 0.25
+          ? "NOAA GFS 0.25deg"
+          : `NOAA GFS ${region.grid.dx.toFixed(2)}deg`,
       provider: "NOAA/NCEP",
       bucket: "noaa-gfs-bdp-pds",
       license: "Public Domain",
-      resolutionDeg: 0.25,
+      resolutionDeg: region.grid.dx,
       disclaimer:
-        "Interpolated 0.25deg numerical model grid (~21x28 km at 41S); not terrain-adjusted or station observations.",
+        region.grid.dx === 0.25
+          ? "Interpolated 0.25deg numerical model grid (~21x28 km at 41S); not terrain-adjusted or station observations."
+          : `Interpolated ${region.grid.dx.toFixed(2)}deg synoptic overview grid (downsampled from NOAA GFS 0.25deg); not terrain-adjusted or station observations.`,
     },
     processing: {
       packerVersion: PACKER_VERSION,

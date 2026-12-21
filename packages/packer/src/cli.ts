@@ -24,7 +24,9 @@ function parseArgs(argv: string[]) {
       const slug = argv[++i]!;
       const resolved = getRegionProfile(slug);
       if (!resolved) {
-        throw new Error(`Unknown --region "${slug}" (expected nz, au-east, or au-west)`);
+        throw new Error(
+          `Unknown --region "${slug}" (expected nz, au-east, au-west, sw-pacific, or oceania)`,
+        );
       }
       region = resolved;
     } else if (arg === "--out" && argv[i + 1]) {

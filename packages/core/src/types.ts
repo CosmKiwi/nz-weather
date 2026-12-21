@@ -2,7 +2,7 @@ export type VariableName = "prmsl" | "u10" | "v10" | "apcp" | "tmp2m" | "tcdc";
 
 export type VariableDType = "int16" | "uint16" | "uint8";
 
-export type RegionSlug = "nz" | "au-east" | "au-west";
+export type RegionSlug = "nz" | "au-east" | "au-west" | "sw-pacific" | "oceania";
 
 export interface VariableSpec {
   readonly name: VariableName;

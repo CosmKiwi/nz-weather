@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     buildRainSpells,
+    buildSkySpells,
     buildWindSpells,
     findNextFineSummary,
     type PointTimelineSample,
@@ -20,6 +21,7 @@
   let { pinLabel, samples, issuedAtMs, minHour, maxHour, hourFloat, onJump }: Props = $props();
 
   let rainSpells = $derived(buildRainSpells(samples, issuedAtMs, minHour, maxHour));
+  let skySpells = $derived(buildSkySpells(samples, issuedAtMs, minHour, maxHour));
   let windSpells = $derived(buildWindSpells(samples, issuedAtMs, minHour, maxHour));
   let nextFine = $derived(findNextFineSummary(rainSpells, hourFloat, issuedAtMs));
   let hoveredSeg = $state<RainSpellSegment | null>(null);
@@ -66,6 +68,11 @@
         <span class="sep">|</span>
         <i class="dot calm"></i>Calm &lt;10kt
         <i class="dot strong"></i>20+kt
+        {#if skySpells.length > 0}
+          <span class="sep">|</span>
+          <i class="dot sunny"></i>Sun
+          <i class="dot cloudy"></i>Cloud
+        {/if}
       </span>
     </div>
 
@@ -93,7 +100,24 @@
         {/each}
       </div>
 
-      <!-- Row 2: Wind Strength Band -->
+      <!-- Row 2: Optional Sky / Cloud Cover Band (6-plane TCDC) -->
+      {#if skySpells.length > 0}
+        <div class="sky-bar">
+          {#each skySpells as sky}
+            <button
+              type="button"
+              class="seg sky {sky.band}"
+              style:left="{sky.leftPct}%"
+              style:width="{sky.widthPct}%"
+              style:opacity={sky.confidence}
+              title={sky.tooltip}
+              onclick={() => onJump(sky.startHour)}
+            ></button>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- Row 3: Wind Strength Band -->
       <div class="wind-bar">
         {#each windSpells as w}
           <button
@@ -217,6 +241,8 @@
   .dot.heavy { background: #dc2626; }
   .dot.calm { background: #14b8a6; }
   .dot.strong { background: #f59e0b; }
+  .dot.sunny { background: #facc15; }
+  .dot.cloudy { background: #64748b; }
 
   .bars-wrap {
     position: relative;
@@ -232,6 +258,18 @@
     overflow: hidden;
     background: #1e293b;
   }
+
+  .sky-bar {
+    position: relative;
+    height: 3px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: #1e293b;
+  }
+
+  .seg.sky.sunny { background: #facc15; }
+  .seg.sky.partly { background: #94a3b8; }
+  .seg.sky.cloudy { background: #475569; }
 
   .wind-bar {
     position: relative;

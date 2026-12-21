@@ -17,6 +17,8 @@ import {
   EXTENDED_VARIABLES,
   getRegionProfile,
   NZ_REGION,
+  OCEANIA_REGION,
+  SW_PACIFIC_REGION,
   windFromUV,
 } from "../src/index.ts";
 
@@ -242,19 +244,25 @@ describe("CWX1 binary codec", () => {
   });
 });
 
-describe("multi-region profiles (NZ, AU East, AU West)", () => {
+describe("multi-region profiles (NZ, AU East, AU West, SW Pacific, Oceania)", () => {
   test("resolves region profiles by slug/ID and detects region from WGS84 coordinates", () => {
     expect(getRegionProfile("nz")).toEqual(NZ_REGION);
     expect(getRegionProfile("AU_EAST")).toEqual(AU_EAST_REGION);
     expect(getRegionProfile("au-west")).toEqual(AU_WEST_REGION);
+    expect(getRegionProfile("sw-pacific")).toEqual(SW_PACIFIC_REGION);
+    expect(getRegionProfile("oceania")).toEqual(OCEANIA_REGION);
     expect(getRegionProfile("unknown")).toBeNull();
 
-    expect(detectRegionForCoordinate(174.78, -41.29)?.slug).toBe("nz");      // Wellington
-    expect(detectRegionForCoordinate(-176.55, -43.95)?.slug).toBe("nz");     // Chatham Islands (antimeridian)
-    expect(detectRegionForCoordinate(151.21, -33.87)?.slug).toBe("au-east"); // Sydney (overlap -> closer to AU East)
-    expect(detectRegionForCoordinate(147.33, -42.88)?.slug).toBe("au-east"); // Hobart
-    expect(detectRegionForCoordinate(115.86, -31.95)?.slug).toBe("au-west"); // Perth
-    expect(detectRegionForCoordinate(130.84, -12.46)?.slug).toBe("au-west"); // Darwin
+    expect(detectRegionForCoordinate(174.78, -41.29)?.slug).toBe("nz");         // Wellington
+    expect(detectRegionForCoordinate(-176.55, -43.95)?.slug).toBe("nz");        // Chatham Islands (antimeridian)
+    expect(detectRegionForCoordinate(151.21, -33.87)?.slug).toBe("au-east");    // Sydney (overlap -> closer to AU East)
+    expect(detectRegionForCoordinate(145.77, -16.92)?.slug).toBe("au-east");    // Cairns (North Queensland)
+    expect(detectRegionForCoordinate(147.33, -42.88)?.slug).toBe("au-east");    // Hobart
+    expect(detectRegionForCoordinate(115.86, -31.95)?.slug).toBe("au-west");    // Perth
+    expect(detectRegionForCoordinate(130.84, -12.46)?.slug).toBe("au-west");    // Darwin
+    expect(detectRegionForCoordinate(178.44, -18.14)?.slug).toBe("sw-pacific"); // Suva, Fiji
+    expect(detectRegionForCoordinate(-159.78, -21.21)?.slug).toBe("sw-pacific");// Rarotonga, Cook Islands (antimeridian)
+    expect(detectRegionForCoordinate(145.0, -50.0)?.slug).toBe("oceania");      // Southern Ocean fallback (0.50deg)
     expect(detectRegionForCoordinate(0, 0)).toBeNull();
   });
 });

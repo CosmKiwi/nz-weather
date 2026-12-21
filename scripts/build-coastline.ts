@@ -36,13 +36,13 @@ initSync({ module: readFileSync(WASM_PATH) });
 
 const INPUT_PATH = process.argv[2] ?? join(REPO_ROOT, "out/ne_10m_land.geojson");
 const VW_TOLERANCE = Number(process.argv[3] ?? "0.002");
-const MIN_EXTENT_DEG = 0.10; // drop islets smaller than ~10 km across
+const MIN_EXTENT_DEG = 0.09; // drop islets smaller than ~9 km across (keeps Rarotonga & Niue)
 
-// Unified ANZ clip box (109.5°E..190.5°E, -52.5°S..-9.5°S) covering nz, au-east, and au-west
+// Unified Australasia + SW Pacific clip box (109.5°E..205.5°E, -52.5°S..-5.5°S)
 const CLIP_MIN_X = 109.5;
 const CLIP_MIN_Y = -52.5;
-const CLIP_MAX_X = 190.5;
-const CLIP_MAX_Y = -9.5;
+const CLIP_MAX_X = 205.5;
+const CLIP_MAX_Y = -5.5;
 
 type Ring = Array<[number, number]>;
 

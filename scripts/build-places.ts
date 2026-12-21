@@ -31,6 +31,15 @@ const TIER1 = new Set([
   "Perth",
   "Darwin",
   "Canberra",
+  "Suva",
+  "Noumea",
+  "Nouméa",
+  "Port Vila",
+  "Port-Vila",
+  "Nuku'alofa",
+  "Nukuʻalofa",
+  "Apia",
+  "Avarua",
 ]);
 const TIER2 = new Set([
   "Whangarei",
@@ -58,6 +67,12 @@ const TIER2 = new Set([
   "Launceston",
   "Geelong",
   "Wollongong",
+  "Nadi",
+  "Lautoka",
+  "Pago Pago",
+  "Alofi",
+  "Funafuti",
+  "Mata-Utu",
 ]);
 const TIER3 = new Set([
   "Kaitaia",
@@ -125,7 +140,7 @@ for (const f of fc.features) {
   if (!name || seen.has(name)) continue;
   const [lon0, lat] = f.geometry.coordinates;
   const lon = lon0 < 0 ? lon0 + 360 : lon0;
-  if (lon < 110 || lon > 190 || lat < -52 || lat > -10) continue;
+  if (lon < 110 || lon > 205 || lat < -52 || lat > -6) continue;
 
   let tier: 1 | 2 | 3 | null = null;
   if (TIER1.has(name)) tier = 1;

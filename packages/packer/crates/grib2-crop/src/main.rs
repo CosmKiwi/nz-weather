@@ -12,6 +12,7 @@ struct CropSpec {
     lat_min: f64,
     width: usize,
     height: usize,
+    step: usize,
 }
 
 impl CropSpec {
@@ -21,6 +22,7 @@ impl CropSpec {
             lat_min: -52.0,
             width: 161,
             height: 97,
+            step: 1,
         }
     }
 }
@@ -108,23 +110,30 @@ fn compute_stats(vals: &[f32]) -> Stats {
 /// to an arbitrary region bbox `[lon_min, lat_min]` with `(width, height)` cells at 0.25deg,
 /// flipped from north-to-south into south-to-north row order with antimeridian wrap.
 fn crop_grid_0p25(values: &[f32], ni: usize, nj: usize, spec: CropSpec) -> Option<Vec<f32>> {
-    if ni != 1440 || nj != 721 || values.len() != ni * nj || spec.width == 0 || spec.height == 0 {
+    if ni != 1440
+        || nj != 721
+        || values.len() != ni * nj
+        || spec.width == 0
+        || spec.height == 0
+        || spec.step == 0
+    {
         return None;
     }
     let col_start = (spec.lon_min.rem_euclid(360.0) * 4.0).round() as usize;
     let row_south = ((90.0 - spec.lat_min) * 4.0).round() as isize;
-    if row_south < 0 || (row_south as usize) >= nj || row_south + 1 < spec.height as isize {
+    let max_row_span = ((spec.height - 1) * spec.step) as isize;
+    if row_south < 0 || (row_south as usize) >= nj || row_south < max_row_span {
         return None;
     }
     let row_south_u = row_south as usize;
     let mut out = vec![f32::NAN; spec.width * spec.height];
 
     for r_dst in 0..spec.height {
-        let r_src = row_south_u - r_dst;
+        let r_src = row_south_u - r_dst * spec.step;
         let src_row_off = r_src * ni;
         let dst_row_off = r_dst * spec.width;
         for c_dst in 0..spec.width {
-            let c_src = (col_start + c_dst) % ni;
+            let c_src = (col_start + c_dst * spec.step) % ni;
             out[dst_row_off + c_dst] = values[src_row_off + c_src];
         }
     }
@@ -468,6 +477,14 @@ fn parse_crop_flags(args: &[String]) -> Result<CropSpec, String> {
                     .parse::<usize>()
                     .map_err(|_| format!("Invalid --height: {next}"))?;
             }
+            "--step" => {
+                spec.step = next
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --step: {next}"))?;
+                if spec.step == 0 {
+                    return Err("--step must be >= 1".to_string());
+                }
+            }
             other => return Err(format!("Unknown flag: {other}")),
         }
         i += 2;
@@ -625,10 +642,26 @@ mod tests {
         assert_eq!(cropped_east[49 * 113 + 77], (495 * 10000 + 605) as f32);
 
         // AU_WEST: 110..138E, -38..-10S (113x113)
-        let au_west = CropSpec { lon_min: 110.0, lat_min: -38.0, width: 113, height: 113 };
+        let au_west = CropSpec { lon_min: 110.0, lat_min: -38.0, width: 113, height: 113, step: 1 };
         let cropped_west = crop_grid_0p25(&global, ni, nj, au_west).expect("AU_WEST crop");
         assert_eq!(cropped_west.len(), 113 * 113);
         // Perth (-32.00, 115.75) -> r_dst = (-32 - -38) * 4 = 24 (r_src = 512 - 24 = 488), c_dst = (115.75 - 110) * 4 = 23 (c_src = 440 + 23 = 463)
         assert_eq!(cropped_west[24 * 113 + 23], (488 * 10000 + 463) as f32);
+
+        // OCEANIA: 110..205E, -52..-6S at 0.50deg (191x93, step=2)
+        let oceania = parse_crop_flags(&[
+            "--lon-min".into(), "110".into(),
+            "--lat-min".into(), "-52".into(),
+            "--width".into(), "191".into(),
+            "--height".into(), "93".into(),
+            "--step".into(), "2".into(),
+        ])
+        .expect("valid OCEANIA flags");
+        let cropped_oc = crop_grid_0p25(&global, ni, nj, oceania).expect("OCEANIA crop");
+        assert_eq!(cropped_oc.len(), 191 * 93);
+        // Bottom-left (-52, 110) -> r_src = 568, c_src = 440
+        assert_eq!(cropped_oc[0], (568 * 10000 + 440) as f32);
+        // Top-right (-6, 205) -> r_src = 568 - 92*2 = 384, c_src = 440 + 190*2 = 820
+        assert_eq!(cropped_oc[92 * 191 + 190], (384 * 10000 + 820) as f32);
     }
 }
