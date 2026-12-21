@@ -55,11 +55,26 @@ export interface WorkerTelemetry {
 }
 
 export type WorkerRequest =
-  | { readonly type: "init"; readonly manifest: WeatherManifest }
-  | { readonly type: "loadFrame"; readonly hour: number; readonly buffer: ArrayBuffer }
-  | { readonly type: "sampleTimeline"; readonly pin: PinCoord }
+  | {
+      readonly type: "init";
+      readonly sessionId: number;
+      readonly manifest: WeatherManifest;
+      readonly trace?: boolean;
+    }
+  | {
+      readonly type: "loadFrame";
+      readonly sessionId: number;
+      readonly hour: number;
+      readonly buffer: ArrayBuffer;
+    }
+  | {
+      readonly type: "sampleTimeline";
+      readonly sessionId: number;
+      readonly pin: PinCoord;
+    }
   | {
       readonly type: "compute";
+      readonly sessionId: number;
       readonly requestId: number;
       readonly hourFloat: number;
       readonly showIsobars: boolean;
@@ -70,11 +85,30 @@ export type WorkerRequest =
     };
 
 export type WorkerResponse =
-  | { readonly type: "ready"; readonly spatialCoreVersion: string }
-  | { readonly type: "frameLoaded"; readonly hour: number }
-  | { readonly type: "timelineSampled"; readonly samples: readonly PointTimelineSample[] }
+  | {
+      readonly type: "ready";
+      readonly sessionId: number;
+      readonly spatialCoreVersion: string;
+    }
+  | {
+      readonly type: "frameLoaded";
+      readonly sessionId: number;
+      readonly hour: number;
+    }
+  | {
+      readonly type: "timelineSampled";
+      readonly sessionId: number;
+      readonly samples: readonly PointTimelineSample[];
+    }
+  | {
+      readonly type: "computeSkipped";
+      readonly sessionId: number;
+      readonly requestId: number;
+      readonly reason: "no_frames" | "stale_session";
+    }
   | {
       readonly type: "computed";
+      readonly sessionId: number;
       readonly requestId: number;
       readonly hourFloat: number;
       readonly isolines: IsolinePayload | null;
@@ -84,4 +118,9 @@ export type WorkerResponse =
       readonly pinSample: PinSample | null;
       readonly telemetry: WorkerTelemetry;
     }
-  | { readonly type: "error"; readonly message: string };
+  | {
+      readonly type: "error";
+      readonly sessionId: number;
+      readonly requestId?: number;
+      readonly message: string;
+    };

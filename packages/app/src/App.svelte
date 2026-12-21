@@ -10,6 +10,7 @@
   import ForecastView from "./components/ForecastView.svelte";
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
+  import { isTraceEnabled, traceLog } from "./debug/trace.ts";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
   import {
     clampViewport,
@@ -177,14 +178,31 @@
   let lastPinchMidY = 0;
 
   let worker: Worker | null = null;
+  let activeSessionId = 0;
+  let activeStreamController: AbortController | null = null;
   let nextReqId = 1;
-  let workerBusy = false;
+  let inFlightCompute: { readonly sessionId: number; readonly requestId: number } | null = null;
   let pendingCompute = false;
   let rafId = 0;
   let lastPlayTs = 0;
   let lastTelemetryUpdateTs = 0;
   let pausedByVisibility = false;
   const MANIFEST_REFRESH_MS = 15 * 60 * 1000;
+
+  function beginSession(reason: string): { sessionId: number; signal: AbortSignal } {
+    const abortedPrev = activeStreamController !== null;
+    if (activeStreamController) {
+      activeStreamController.abort();
+    }
+    activeSessionId += 1;
+    activeStreamController = new AbortController();
+    inFlightCompute = null;
+    pendingCompute = false;
+    if (isTraceEnabled()) {
+      traceLog("main", activeSessionId, "session.begin", { reason, abortedPrev });
+    }
+    return { sessionId: activeSessionId, signal: activeStreamController.signal };
+  }
 
   let minHour = $derived(loadedHours.length ? loadedHours[0]! : 0);
   let maxHour = $derived(loadedHours.length ? loadedHours[loadedHours.length - 1]! : 24);
@@ -371,25 +389,36 @@
     return dirs[Math.round(deg / 22.5) % 16]!;
   }
 
-  function requestTimelineSample() {
-    if (!worker || !manifest || !pin || loadedHours.length < 2) return;
+  function requestTimelineSample(sessionId = activeSessionId) {
+    if (!worker || !manifest || !pin || loadedHours.length < 2 || sessionId !== activeSessionId) {
+      return;
+    }
     worker.postMessage({
       type: "sampleTimeline",
+      sessionId,
       pin: { lon: pin.lon, lat: pin.lat },
     } satisfies WorkerRequest);
   }
 
   function requestCompute() {
-    if (!worker || !manifest || loadedHours.length === 0) return;
-    if (workerBusy) {
+    if (!worker || !manifest || loadedHours.length === 0 || activeSessionId === 0) return;
+    if (inFlightCompute !== null) {
       pendingCompute = true;
+      if (isTraceEnabled()) {
+        traceLog("main", activeSessionId, "worker.busy.coalesced", {
+          inFlightReqId: inFlightCompute.requestId,
+        });
+      }
       return;
     }
-    workerBusy = true;
+    const requestId = nextReqId++;
+    const sessionId = activeSessionId;
+    inFlightCompute = { sessionId, requestId };
     pendingCompute = false;
     const req: WorkerRequest = {
       type: "compute",
-      requestId: nextReqId++,
+      sessionId,
+      requestId,
       hourFloat,
       showIsobars,
       showRain,
@@ -587,17 +616,34 @@
   const dataBase =
     (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "./data";
 
-  async function fetchRegionManifest(regionSlug: RegionSlug): Promise<WeatherManifest> {
-    let res = await fetch(`${dataBase}/${regionSlug}/manifest.json`, { cache: "no-cache" });
+  async function fetchRegionManifest(
+    regionSlug: RegionSlug,
+    signal?: AbortSignal,
+  ): Promise<WeatherManifest> {
+    const t0 = performance.now();
+    let res = await fetch(`${dataBase}/${regionSlug}/manifest.json`, {
+      cache: "no-cache",
+      signal,
+    });
     if (!res.ok && regionSlug === "nz") {
-      res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
+      res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache", signal });
     }
     if (!res.ok) {
       throw new Error(
         `Could not load ${regionSlug.toUpperCase()} forecast manifest (HTTP ${res.status}).`,
       );
     }
-    return (await res.json()) as WeatherManifest;
+    const parsed = (await res.json()) as WeatherManifest;
+    if (isTraceEnabled()) {
+      traceLog("main", activeSessionId, "manifest.fetch", {
+        region: regionSlug,
+        status: res.status,
+        runId: parsed.runId,
+        frames: parsed.frames.length,
+        ms: Math.round(performance.now() - t0),
+      });
+    }
+    return parsed;
   }
 
   function frameUrlForRegion(regionSlug: RegionSlug, relPath: string): string {
@@ -606,6 +652,8 @@
 
   async function switchRegion(nextRegion: RegionSlug, keepCurrentPin = false) {
     if (playing) stopPlay();
+    const prevRegion = activeRegion;
+    const { sessionId, signal } = beginSession(`region.switch:${prevRegion}->${nextRegion}`);
     activeRegion = nextRegion;
     errorMsg = null;
     if (!keepCurrentPin) {
@@ -620,7 +668,8 @@
     windBarbs = null;
     centers = [];
     try {
-      const m = await fetchRegionManifest(nextRegion);
+      const m = await fetchRegionManifest(nextRegion, signal);
+      if (signal.aborted || sessionId !== activeSessionId) return;
       manifest = m;
       if (m.frames.length > 0) {
         const lastH = m.frames[m.frames.length - 1]!.hour;
@@ -631,9 +680,15 @@
           totalMaxHour: lastH,
         });
       }
-      worker?.postMessage({ type: "init", manifest: m } satisfies WorkerRequest);
+      worker?.postMessage({
+        type: "init",
+        sessionId,
+        manifest: m,
+        trace: isTraceEnabled(),
+      } satisfies WorkerRequest);
       redrawCanvas();
     } catch (err) {
+      if (signal.aborted || sessionId !== activeSessionId) return;
       errorMsg = err instanceof Error ? err.message : String(err);
     }
   }
@@ -663,12 +718,23 @@
     geoPrompted = true;
     locating = true;
     if (!silent) locationError = null;
+    if (isTraceEnabled()) {
+      traceLog("main", activeSessionId, "geo.start", { silent });
+    }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         void (async () => {
           try {
             const { latitude: lat, longitude: lon } = pos.coords;
             const detected = detectRegionForCoordinate(lon, lat);
+            const triggeredSwitch = Boolean(detected && detected.slug !== activeRegion);
+            if (isTraceEnabled()) {
+              traceLog("main", activeSessionId, "geo.resolved", {
+                detectedRegion: detected?.slug ?? null,
+                activeRegion,
+                triggeredSwitch,
+              });
+            }
             if (!detected) {
               if (!silent) {
                 locationError = `Location (${lat.toFixed(2)}, ${lon.toFixed(2)}) is outside Oceania coverage.`;
@@ -869,7 +935,10 @@
     }
   }
 
-  onMount(async () => {
+  onMount(() => {
+    let disposed = false;
+    let refreshTimer: ReturnType<typeof setInterval> | null = null;
+
     const onResize = () => redrawCanvas();
     const onVisibilityChange = () => {
       if (document.hidden) {
@@ -887,145 +956,295 @@
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    // Paint the NZ basemap immediately so the canvas is never blank while frames load
+    // Paint the basemap immediately so the canvas is never blank while frames load
     redrawCanvas();
 
-    let refreshTimer: ReturnType<typeof setInterval> | null = null;
-
-    try {
-      let m: WeatherManifest;
-      try {
-        m = await fetchRegionManifest(activeRegion);
-      } catch (primaryErr) {
-        if (activeRegion !== "nz") {
-          activeRegion = "nz";
-          pin = DEFAULT_REGION_PINS.nz;
-          m = await fetchRegionManifest("nz");
-        } else {
-          throw primaryErr;
-        }
-      }
-      manifest = m;
-      redrawCanvas();
-      if (m.frames.length > 0) {
-        const lastH = m.frames[m.frames.length - 1]!.hour;
-        hourFloat = getNowHourFloat({
-          issuedAtMs: Date.parse(m.issuedAt),
-          minHour: m.frames[0]!.hour,
-          maxHour: Math.min(48, lastH),
-          totalMaxHour: lastH,
-        });
-      }
-
-      const streamFramesForManifest = async (targetManifest: WeatherManifest, regionSlug: RegionSlug) => {
-        const wave1 = targetManifest.frames.filter((f) => f.hour <= 48);
-        const wave2 = targetManifest.frames.filter((f) => f.hour > 48);
-
-        const fetchBatch = async (
-          list: typeof targetManifest.frames,
-          concurrency: number,
-        ) => {
-          let idx = 0;
-          const runWorker = async () => {
-            while (idx < list.length) {
-              if (manifest?.runId !== targetManifest.runId || manifest?.region !== targetManifest.region) {
-                return;
-              }
-              const f = list[idx++]!;
-              const r = await fetch(frameUrlForRegion(regionSlug, f.path));
-              if (!r.ok) continue;
-              const buf = await r.arrayBuffer();
-              worker?.postMessage(
-                { type: "loadFrame", hour: f.hour, buffer: buf } satisfies WorkerRequest,
-                [buf],
-              );
-            }
-          };
-          await Promise.all(
-            Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()),
-          );
-        };
-
-        await fetchBatch(wave1, 4);
-        requestTimelineSample();
-        await fetchBatch(wave2, 4);
-        requestTimelineSample();
-      };
-
-      worker = new Worker(new URL("./worker/spatial.worker.ts", import.meta.url), {
-        type: "module",
+    if (isTraceEnabled()) {
+      const swCtrl = typeof navigator !== "undefined" ? navigator.serviceWorker?.controller : null;
+      traceLog("main", activeSessionId, "mount", {
+        region: activeRegion,
+        viewMode,
+        swControlled: Boolean(swCtrl),
+        swScript: swCtrl?.scriptURL ?? null,
       });
-
-      worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-        const msg = event.data;
-        if (msg.type === "ready") {
-          spatialVersion = msg.spatialCoreVersion;
-          if (manifest) {
-            void streamFramesForManifest(manifest, activeRegion);
-          }
-        } else if (msg.type === "frameLoaded") {
-          loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
-          if (loadedHours.length === 1 || msg.hour === 6) {
-            requestCompute();
-          }
-          if (manifest && loadedHours.length === manifest.frames.length) {
-            requestTimelineSample();
-          }
-        } else if (msg.type === "timelineSampled") {
-          timelineSamples = msg.samples;
-        } else if (msg.type === "computed") {
-          workerBusy = false;
-          isolines = msg.isolines;
-          rainBands = msg.rainBands;
-          windBarbs = msg.windBarbs;
-          centers = msg.centers;
-          pinSample = msg.pinSample;
-          redrawCanvas();
-          const now = performance.now();
-          if (!pendingCompute || now - lastTelemetryUpdateTs >= 180) {
-            telemetry = msg.telemetry;
-            lastTelemetryUpdateTs = now;
-          }
-          if (pendingCompute) {
-            requestCompute();
-          }
-        } else if (msg.type === "error") {
-          workerBusy = false;
-          errorMsg = msg.message;
-        }
-      };
-
-      worker.postMessage({ type: "init", manifest: m } satisfies WorkerRequest);
-
-      // Gently request browser location once on first visit (when no pin is saved yet)
-      if (!savedPin && !geoPrompted) {
-        handleMyLocation(true);
-      }
-
-      // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
-      refreshTimer = setInterval(() => {
-        if (document.hidden || !manifest || !worker) return;
-        void (async () => {
-          try {
-            const nextM = await fetchRegionManifest(activeRegion);
-            if (
-              nextM.runId !== manifest?.runId ||
-              nextM.frames.length > (manifest?.frames.length ?? 0)
-            ) {
-              manifest = nextM;
-              loadedHours = [];
-              worker?.postMessage({ type: "init", manifest: nextM } satisfies WorkerRequest);
-            }
-          } catch {
-            // Keep current run on transient network errors
-          }
-        })();
-      }, MANIFEST_REFRESH_MS);
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
     }
 
+    const streamFramesForManifest = async (
+      targetManifest: WeatherManifest,
+      regionSlug: RegionSlug,
+      sessionId: number,
+      signal: AbortSignal,
+    ) => {
+      const wave1 = targetManifest.frames.filter((f) => f.hour <= 48);
+      const wave2 = targetManifest.frames.filter((f) => f.hour > 48);
+
+      const fetchBatch = async (
+        waveName: "wave1" | "wave2",
+        list: typeof targetManifest.frames,
+        concurrency: number,
+      ) => {
+        if (list.length === 0) return;
+        if (isTraceEnabled()) {
+          traceLog("main", sessionId, `${waveName}.start`, { count: list.length });
+        }
+        let idx = 0;
+        const runWorker = async () => {
+          while (idx < list.length) {
+            if (disposed || signal.aborted || sessionId !== activeSessionId) {
+              if (isTraceEnabled()) {
+                traceLog("main", sessionId, "frame.drop", {
+                  reason: signal.aborted ? "aborted" : "stale_session",
+                });
+              }
+              return;
+            }
+            const f = list[idx++]!;
+            let r: Response;
+            try {
+              r = await fetch(frameUrlForRegion(regionSlug, f.path), { signal });
+            } catch {
+              if (isTraceEnabled()) {
+                traceLog("main", sessionId, "frame.drop", {
+                  hour: f.hour,
+                  reason: signal.aborted ? "aborted" : "http_error",
+                });
+              }
+              return;
+            }
+            if (!r.ok) {
+              if (isTraceEnabled()) {
+                traceLog("main", sessionId, "frame.drop", {
+                  hour: f.hour,
+                  reason: "http_error",
+                  status: r.status,
+                });
+              }
+              continue;
+            }
+            const buf = await r.arrayBuffer();
+            if (disposed || signal.aborted || sessionId !== activeSessionId) {
+              if (isTraceEnabled()) {
+                traceLog("main", sessionId, "frame.drop", {
+                  hour: f.hour,
+                  reason: signal.aborted ? "aborted" : "stale_session",
+                });
+              }
+              return;
+            }
+            worker?.postMessage(
+              { type: "loadFrame", sessionId, hour: f.hour, buffer: buf } satisfies WorkerRequest,
+              [buf],
+            );
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()),
+        );
+        if (isTraceEnabled() && !disposed && !signal.aborted && sessionId === activeSessionId) {
+          traceLog("main", sessionId, `${waveName}.done`);
+        }
+      };
+
+      await fetchBatch("wave1", wave1, 4);
+      if (disposed || signal.aborted || sessionId !== activeSessionId) return;
+      requestTimelineSample(sessionId);
+      await fetchBatch("wave2", wave2, 4);
+      if (disposed || signal.aborted || sessionId !== activeSessionId) return;
+      requestTimelineSample(sessionId);
+    };
+
+    const bootstrap = async () => {
+      const { sessionId, signal } = beginSession("mount.bootstrap");
+      try {
+        let m: WeatherManifest;
+        try {
+          m = await fetchRegionManifest(activeRegion, signal);
+        } catch (primaryErr) {
+          if (disposed || signal.aborted || sessionId !== activeSessionId) return;
+          if (activeRegion !== "nz") {
+            activeRegion = "nz";
+            pin = DEFAULT_REGION_PINS.nz;
+            m = await fetchRegionManifest("nz", signal);
+          } else {
+            throw primaryErr;
+          }
+        }
+        if (disposed || signal.aborted || sessionId !== activeSessionId) return;
+
+        manifest = m;
+        redrawCanvas();
+        if (m.frames.length > 0) {
+          const lastH = m.frames[m.frames.length - 1]!.hour;
+          hourFloat = getNowHourFloat({
+            issuedAtMs: Date.parse(m.issuedAt),
+            minHour: m.frames[0]!.hour,
+            maxHour: Math.min(48, lastH),
+            totalMaxHour: lastH,
+          });
+        }
+
+        const w = new Worker(new URL("./worker/spatial.worker.ts", import.meta.url), {
+          type: "module",
+        });
+        if (disposed) {
+          w.terminate();
+          return;
+        }
+        worker = w;
+
+        w.onerror = (ev) => {
+          inFlightCompute = null;
+          pendingCompute = false;
+          errorMsg = ev.message || "Spatial Web Worker crashed";
+          if (isTraceEnabled()) {
+            traceLog("main", activeSessionId, "worker.onerror", { message: errorMsg });
+          }
+        };
+
+        w.onmessageerror = () => {
+          inFlightCompute = null;
+          pendingCompute = false;
+          errorMsg = "Spatial Web Worker message deserialization failed";
+          if (isTraceEnabled()) {
+            traceLog("main", activeSessionId, "worker.onmessageerror");
+          }
+        };
+
+        w.onmessage = (event: MessageEvent<WorkerResponse>) => {
+          if (disposed) return;
+          const msg = event.data;
+          if (msg.sessionId !== activeSessionId) {
+            if (isTraceEnabled()) {
+              traceLog("main", msg.sessionId, `response.drop.${msg.type}`, {
+                reason: "stale_session",
+                activeSessionId,
+              });
+            }
+            return;
+          }
+
+          if (msg.type === "ready") {
+            spatialVersion = msg.spatialCoreVersion;
+            if (manifest && activeStreamController) {
+              void streamFramesForManifest(
+                manifest,
+                activeRegion,
+                msg.sessionId,
+                activeStreamController.signal,
+              );
+            }
+          } else if (msg.type === "frameLoaded") {
+            if (!loadedHours.includes(msg.hour)) {
+              loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
+            }
+            if (loadedHours.length === 1 || msg.hour === 6) {
+              requestCompute();
+            }
+            if (manifest && loadedHours.length === manifest.frames.length) {
+              requestTimelineSample(msg.sessionId);
+            }
+          } else if (msg.type === "timelineSampled") {
+            timelineSamples = msg.samples;
+          } else if (msg.type === "computeSkipped") {
+            if (
+              inFlightCompute &&
+              inFlightCompute.sessionId === msg.sessionId &&
+              inFlightCompute.requestId === msg.requestId
+            ) {
+              inFlightCompute = null;
+              if (pendingCompute && loadedHours.length > 0) {
+                requestCompute();
+              }
+            }
+          } else if (msg.type === "computed") {
+            if (
+              inFlightCompute &&
+              inFlightCompute.sessionId === msg.sessionId &&
+              inFlightCompute.requestId === msg.requestId
+            ) {
+              inFlightCompute = null;
+            }
+            isolines = msg.isolines;
+            rainBands = msg.rainBands;
+            windBarbs = msg.windBarbs;
+            centers = msg.centers;
+            pinSample = msg.pinSample;
+            redrawCanvas();
+            const now = performance.now();
+            if (!pendingCompute || now - lastTelemetryUpdateTs >= 180) {
+              telemetry = msg.telemetry;
+              lastTelemetryUpdateTs = now;
+            }
+            if (pendingCompute) {
+              requestCompute();
+            }
+          } else if (msg.type === "error") {
+            if (
+              inFlightCompute &&
+              inFlightCompute.sessionId === msg.sessionId &&
+              (msg.requestId === undefined || inFlightCompute.requestId === msg.requestId)
+            ) {
+              inFlightCompute = null;
+            }
+            errorMsg = msg.message;
+          }
+        };
+
+        w.postMessage({
+          type: "init",
+          sessionId,
+          manifest: m,
+          trace: isTraceEnabled(),
+        } satisfies WorkerRequest);
+
+        // Gently request browser location once on first visit (when no pin is saved yet)
+        if (!savedPin && !geoPrompted) {
+          handleMyLocation(true);
+        }
+
+        // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
+        refreshTimer = setInterval(() => {
+          if (disposed || document.hidden || !manifest || !worker) return;
+          void (async () => {
+            try {
+              const nextM = await fetchRegionManifest(activeRegion);
+              if (disposed) return;
+              if (
+                nextM.runId !== manifest?.runId ||
+                nextM.frames.length > (manifest?.frames.length ?? 0)
+              ) {
+                const { sessionId: nextSid } = beginSession("manifest.refresh");
+                manifest = nextM;
+                loadedHours = [];
+                worker?.postMessage({
+                  type: "init",
+                  sessionId: nextSid,
+                  manifest: nextM,
+                  trace: isTraceEnabled(),
+                } satisfies WorkerRequest);
+              }
+            } catch {
+              // Keep current run on transient network errors
+            }
+          })();
+        }, MANIFEST_REFRESH_MS);
+      } catch (err) {
+        if (disposed || signal.aborted || sessionId !== activeSessionId) return;
+        errorMsg = err instanceof Error ? err.message : String(err);
+      }
+    };
+
+    void bootstrap();
+
     return () => {
+      disposed = true;
+      if (isTraceEnabled()) {
+        traceLog("main", activeSessionId, "unmount");
+      }
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
       if (refreshTimer) clearInterval(refreshTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleKeyDown);
