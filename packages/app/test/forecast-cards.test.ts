@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildDailyForecastCards, pickWeatherIcon } from "../src/time/forecast-cards.ts";
+import {
+  buildDailyForecastCards,
+  findNowSample,
+  pickWeatherIcon,
+} from "../src/time/forecast-cards.ts";
 import { buildSkySpells, type PointTimelineSample } from "../src/time/spells.ts";
 
 describe("Daily forecast cards & Sky spells", () => {
@@ -21,27 +25,39 @@ describe("Daily forecast cards & Sky spells", () => {
 
     const today = cards[0]!;
     expect(today.title).toBe("Today");
+    expect(today.shortLabel).toBe("Today");
+    expect(today.dayIndex).toBe(0);
+    expect(today.isExtended).toBe(false);
     expect(today.highC).toBe(23);
     expect(today.lowC).toBe(14);
     expect(today.totalRainMm).toBeCloseTo(2.5, 1);
     expect(today.parts.map((p) => p.key)).toEqual(["morning", "afternoon", "evening", "overnight"]);
     expect(today.parts[0]!.icon).toBe("sun");
     expect(today.parts[2]!.icon).toBe("light-rain");
+    expect(today.parts[3]!.icon).toBe("moon"); // Clear overnight -> crescent moon
     expect(today.parts[2]!.windText).toContain("km/h S");
     expect(today.summary).toContain("evening showers");
 
     const tomorrow = cards[1]!;
     expect(tomorrow.title).toBe("Tomorrow");
+    expect(tomorrow.shortLabel).toBe("Tue 22");
     expect(tomorrow.highC).toBe(24);
     expect(tomorrow.totalRainMm).toBe(0);
     expect(tomorrow.icon).toBe("partly-cloudy");
+
+    // findNowSample selects hour 6 (07:00 NZDT, closest to 09:00 NZDT NOW_MS)
+    const now = findNowSample(samples, ISSUED_MS, "nz", NOW_MS);
+    expect(now?.sample.hour).toBe(6);
+    expect(now?.isNight).toBe(false);
   });
 
-  test("pickWeatherIcon classifies sun, partly-cloudy, cloud, light-rain, and heavy-rain", () => {
+  test("pickWeatherIcon classifies day & night sky and rain states", () => {
     expect(pickWeatherIcon(0, 10)).toBe("sun");
     expect(pickWeatherIcon(0, 45)).toBe("partly-cloudy");
-    expect(pickWeatherIcon(0, 85)).toBe("cloud");
-    expect(pickWeatherIcon(1.2, 90)).toBe("light-rain");
+    expect(pickWeatherIcon(0, 10, true)).toBe("moon");
+    expect(pickWeatherIcon(0, 45, true)).toBe("partly-cloudy-night");
+    expect(pickWeatherIcon(0, 85, true)).toBe("cloud");
+    expect(pickWeatherIcon(1.2, 90, true)).toBe("light-rain");
     expect(pickWeatherIcon(6.0, 100)).toBe("heavy-rain");
   });
 

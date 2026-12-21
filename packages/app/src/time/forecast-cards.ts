@@ -1,7 +1,14 @@
 import type { RegionSlug } from "@cosmkiwi/nz-weather";
 import type { PointTimelineSample } from "./spells.ts";
 
-export type WeatherIconKind = "sun" | "partly-cloudy" | "cloud" | "light-rain" | "heavy-rain";
+export type WeatherIconKind =
+  | "sun"
+  | "partly-cloudy"
+  | "moon"
+  | "partly-cloudy-night"
+  | "cloud"
+  | "light-rain"
+  | "heavy-rain";
 export type DayPartKey = "morning" | "afternoon" | "evening" | "overnight";
 
 export interface DayPartForecast {
@@ -20,10 +27,16 @@ export interface DayPartForecast {
 export interface DailyForecastCard {
   /** Local ISO date key `YYYY-MM-DD`. */
   readonly dateKey: string;
+  /** 0-based index within the rendered card deck. */
+  readonly dayIndex: number;
+  /** Compact pill label for the 10-day glance strip, e.g. `Today`, `Tue 22`. */
+  readonly shortLabel: string;
   /** Friendly heading, e.g. `Today`, `Tomorrow`, `Wed 23 Dec`. */
   readonly title: string;
   /** Subtitle date, e.g. `Mon 21 Dec`. */
   readonly subtitle: string;
+  /** True for extended-range outlook cards (Day 6+). */
+  readonly isExtended: boolean;
   readonly icon: WeatherIconKind;
   readonly highC: number | null;
   readonly lowC: number | null;
@@ -59,14 +72,57 @@ export function describeWindKmh(kmh: number, dir: string): string {
   return dir ? `${rounded} km/h ${dir}` : `${rounded} km/h`;
 }
 
-export function pickWeatherIcon(rainMm: number, cloudPct: number | null): WeatherIconKind {
+export function pickWeatherIcon(
+  rainMm: number,
+  cloudPct: number | null,
+  isNight = false,
+): WeatherIconKind {
   if (rainMm >= 4.0) return "heavy-rain";
   if (rainMm >= 0.4) return "light-rain";
   if (cloudPct !== null && Number.isFinite(cloudPct)) {
     if (cloudPct >= 70) return "cloud";
-    if (cloudPct >= 25) return "partly-cloudy";
+    if (cloudPct >= 25) return isNight ? "partly-cloudy-night" : "partly-cloudy";
   }
-  return "sun";
+  return isNight ? "moon" : "sun";
+}
+
+/**
+ * Finds the timeline sample closest to `nowMs` so the Forecast Hero card always reflects
+ * current conditions even if the user scrubbed the Map to a future day.
+ */
+export function findNowSample(
+  samples: readonly PointTimelineSample[],
+  issuedAtMs: number,
+  region: RegionSlug = "nz",
+  nowMs: number = Date.now(),
+): {
+  readonly sample: PointTimelineSample;
+  readonly rain6HrMm: number;
+  readonly isNight: boolean;
+} | null {
+  if (samples.length === 0) return null;
+  const nowHour = (nowMs - issuedAtMs) / 3600_000;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < samples.length; i++) {
+    const d = Math.abs(samples[i]!.hour - nowHour);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  const curr = samples[bestIdx]!;
+  const prev = bestIdx > 0 ? samples[bestIdx - 1]! : null;
+  const currRain = Number.isFinite(curr.rain3HrMm) ? curr.rain3HrMm : 0;
+  const prevRain =
+    prev && curr.hour - prev.hour <= 3.1 && Number.isFinite(prev.rain3HrMm) ? prev.rain3HrMm : 0;
+  const lp = localDateParts(issuedAtMs + curr.hour * 3600_000, regionTimeZone(region));
+  const isNight = lp.hour < 6 || lp.hour >= 20;
+  return {
+    sample: curr,
+    rain6HrMm: Number((currRain + prevRain).toFixed(1)),
+    isNight,
+  };
 }
 
 function localDateParts(ms: number, timeZone: string): {
@@ -250,7 +306,7 @@ export function buildDailyForecastCards(
       builtParts.push({
         key,
         label,
-        icon: pickWeatherIcon(rainMm, cloudPct),
+        icon: pickWeatherIcon(rainMm, cloudPct, key === "overnight"),
         tempC,
         rainMm: Number(rainMm.toFixed(1)),
         windKmh: Math.round(windKmh),
@@ -303,11 +359,19 @@ export function buildDailyForecastCards(
 
     const title =
       dateKey === todayKey ? "Today" : dateKey === tomorrowKey ? "Tomorrow" : day.subtitle;
+    const dayIndex = cards.length;
+    const shortLabel =
+      dateKey === todayKey
+        ? "Today"
+        : day.subtitle.split(" ").slice(0, 2).join(" ");
 
     cards.push({
       dateKey,
+      dayIndex,
+      shortLabel,
       title,
       subtitle: day.subtitle,
+      isExtended: dayIndex >= 5,
       icon: pickWeatherIcon(totalRainMm, avgCloud),
       highC,
       lowC,
