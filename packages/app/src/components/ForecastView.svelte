@@ -6,20 +6,21 @@
     compassFromDeg,
     describeWindKmh,
     findNowSample,
+    interpolateHourlyTemp,
     pickWeatherIcon,
+    type HourlyTempPoint,
     type WeatherIconKind,
   } from "../time/forecast-cards.ts";
   import type { PointTimelineSample } from "../time/spells.ts";
   import type { PinSample } from "../worker/protocol.ts";
-  import SpellBar from "./SpellBar.svelte";
 
   interface Props {
     pinLabel: string;
+    pinLat: number;
+    pinLon: number;
     pinSample: PinSample | null;
     samples: readonly PointTimelineSample[];
     issuedAtMs: number;
-    minHour: number;
-    maxHour: number;
     hourFloat: number;
     modelResLabel: string;
     region: RegionSlug;
@@ -32,11 +33,11 @@
 
   let {
     pinLabel,
+    pinLat,
+    pinLon,
     pinSample,
     samples,
     issuedAtMs,
-    minHour,
-    maxHour,
     hourFloat,
     modelResLabel,
     region,
@@ -47,22 +48,93 @@
     onViewOnMap,
   }: Props = $props();
 
-  let cards = $derived(buildDailyForecastCards(samples, issuedAtMs, region));
+  let cards = $derived(buildDailyForecastCards(samples, issuedAtMs, region, Date.now(), pinLat, pinLon));
   let activeCardIdx = $state<number>(0);
   let trackEl: HTMLDivElement | undefined = $state();
 
-  // Compute 10-day temperature envelope for relative Lo -> Hi range bars on each card
-  let tempBounds = $derived.by(() => {
-    let min = Infinity;
-    let max = -Infinity;
-    for (const c of cards) {
-      if (c.lowC !== null && c.lowC < min) min = c.lowC;
-      if (c.highC !== null && c.highC > max) max = c.highC;
+  // High-contrast 5°C meteorological ramp so everyday NZ/AU/Pacific swings pop at a glance:
+  // <=0°C indigo -> 5°C blue -> 10°C cyan -> 15°C green -> 20°C gold -> 25°C orange -> >=31°C red
+  const TEMP_COLOR_STOPS: readonly [number, number, number, number][] = [
+    [0, 99, 102, 241],   // frost indigo (#6366f1)
+    [5, 37, 99, 235],    // cold blue (#2563eb)
+    [10, 6, 182, 212],   // crisp cyan (#06b6d4)
+    [15, 34, 197, 94],   // mild green (#22c55e)
+    [20, 250, 204, 21],  // warm gold (#facc15)
+    [25, 249, 115, 22],  // hot orange (#f97316)
+    [31, 220, 38, 38],   // scorching red (#dc2626)
+  ];
+
+  function tempToRgb(c: number): string {
+    if (c <= TEMP_COLOR_STOPS[0]![0]) {
+      const [, r, g, b] = TEMP_COLOR_STOPS[0]!;
+      return `rgb(${r}, ${g}, ${b})`;
     }
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
-    const span = Math.max(4, max - min);
-    return { min, max, span };
-  });
+    const last = TEMP_COLOR_STOPS[TEMP_COLOR_STOPS.length - 1]!;
+    if (c >= last[0]) {
+      return `rgb(${last[1]}, ${last[2]}, ${last[3]})`;
+    }
+    for (let i = 0; i < TEMP_COLOR_STOPS.length - 1; i++) {
+      const a = TEMP_COLOR_STOPS[i]!;
+      const b = TEMP_COLOR_STOPS[i + 1]!;
+      if (c >= a[0] && c <= b[0]) {
+        const t = (c - a[0]) / (b[0] - a[0]);
+        const r = Math.round(a[1] + (b[1] - a[1]) * t);
+        const g = Math.round(a[2] + (b[2] - a[2]) * t);
+        const bl = Math.round(a[3] + (b[3] - a[3]) * t);
+        return `rgb(${r}, ${g}, ${bl})`;
+      }
+    }
+    return "rgb(74, 222, 128)";
+  }
+
+  function tempBarStyle(points: readonly HourlyTempPoint[]): string {
+    if (points.length === 0) return "";
+    if (points.length === 1) {
+      return `background: ${tempToRgb(points[0]!.tempC)};`;
+    }
+    const stops = points.map((pt) => {
+      const pct = Math.max(0, Math.min(100, (pt.hourOfDay / 24) * 100));
+      return `${tempToRgb(pt.tempC)} ${pct.toFixed(1)}%`;
+    });
+    return `background: linear-gradient(90deg, ${stops.join(", ")});`;
+  }
+
+  let hoveredBar = $state<{
+    dateKey: string;
+    pct: number;
+    timeLabel: string;
+    tempLabel: string;
+  } | null>(null);
+  let activeWindTip = $state<string | null>(null);
+
+  function formatHourOfDay(h: number): string {
+    const clamped = Math.max(0, Math.min(23.99, h));
+    const totalMins = Math.round((clamped * 60) / 15) * 15;
+    const hh = Math.floor(totalMins / 60) % 24;
+    const mm = totalMins % 60;
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+
+  function updateBarHover(
+    event: PointerEvent,
+    dateKey: string,
+    points: readonly HourlyTempPoint[],
+  ) {
+    const el = event.currentTarget as HTMLElement | null;
+    if (!el || points.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    const rawPct = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+    const targetHour = rawPct * 24;
+    const interp = interpolateHourlyTemp(points, targetHour);
+    if (!interp) return;
+    const clampedPct = Math.max(0, Math.min(100, (interp.hourOfDay / 24) * 100));
+    hoveredBar = {
+      dateKey,
+      pct: clampedPct,
+      timeLabel: formatHourOfDay(interp.hourOfDay),
+      tempLabel: `${Math.round(interp.tempC)}°C`,
+    };
+  }
 
   // Always ground the Hero card in current ("Now") conditions rather than the Map scrubber position
   let nowHero = $derived.by(() => {
@@ -120,13 +192,6 @@
     const cardStep = first ? first.offsetWidth + 12 : 332;
     const idx = Math.round(trackEl.scrollLeft / Math.max(1, cardStep));
     activeCardIdx = Math.max(0, Math.min(cards.length - 1, idx));
-  }
-
-  function rangeBarStyle(lowC: number | null, highC: number | null): string {
-    if (!tempBounds || lowC === null || highC === null) return "left: 0%; width: 100%;";
-    const left = ((lowC - tempBounds.min) / tempBounds.span) * 100;
-    const width = Math.max(8, ((highC - lowC) / tempBounds.span) * 100);
-    return `left: ${left.toFixed(1)}%; width: ${Math.min(100 - left, width).toFixed(1)}%;`;
   }
 
   function iconAria(kind: WeatherIconKind): string {
@@ -260,21 +325,6 @@
         </div>
       </div>
     {/if}
-
-    {#if samples.length >= 2}
-      <div class="spell-card">
-        <SpellBar
-          {pinLabel}
-          {samples}
-          {issuedAtMs}
-          {minHour}
-          {maxHour}
-          {hourFloat}
-          windUnit="kmh"
-          onJump={onViewOnMap}
-        />
-      </div>
-    {/if}
   </div>
 
   {#if cards.length === 0}
@@ -352,6 +402,20 @@
               {/if}
             </div>
             <div class="card-hi-lo">
+              {#if card.maxWindKmh >= 35}
+                <span
+                  class="wind-warn-icon"
+                  class:gale={card.maxWindKmh >= 55}
+                  title="Strong winds up to {card.maxWindKmh} km/h"
+                  aria-label="Strong winds up to {card.maxWindKmh} km/h"
+                >
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M2.5 7.5h9.5a2 2 0 1 0-2-2" />
+                    <path d="M2.5 11h13a2 2 0 1 1-2 2" />
+                    <path d="M2.5 14.5h6.5a1.6 1.6 0 1 1-1.6 1.6" />
+                  </svg>
+                </span>
+              {/if}
               <span class="wx-badge" aria-label={iconAria(card.icon)}>
                 {@render weatherIcon(card.icon, 26)}
               </span>
@@ -364,9 +428,74 @@
             </div>
           </header>
 
-          {#if tempBounds && card.lowC !== null && card.highC !== null}
-            <div class="temp-range-track" aria-hidden="true">
-              <div class="temp-range-fill" style={rangeBarStyle(card.lowC, card.highC)}></div>
+          {#if card.hourlyTemps.length > 0}
+            <div
+              class="temp-ribbon-wrap"
+              role="slider"
+              tabindex="0"
+              aria-label="24-hour temperature profile for {card.title}"
+              aria-valuemin={0}
+              aria-valuemax={24}
+              aria-valuenow={hoveredBar?.dateKey === card.dateKey ? Math.round((hoveredBar.pct / 100) * 24) : 12}
+              onpointerenter={(e) => updateBarHover(e, card.dateKey, card.hourlyTemps)}
+              onpointermove={(e) => updateBarHover(e, card.dateKey, card.hourlyTemps)}
+              onpointerdown={(e) => {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                updateBarHover(e, card.dateKey, card.hourlyTemps);
+              }}
+              onpointerup={() => {
+                if (hoveredBar?.dateKey === card.dateKey) hoveredBar = null;
+              }}
+              onpointerleave={() => {
+                if (hoveredBar?.dateKey === card.dateKey) hoveredBar = null;
+              }}
+            >
+              {#if hoveredBar?.dateKey === card.dateKey}
+                <div
+                  class="temp-ribbon-tip"
+                  style:left="{Math.max(14, Math.min(86, hoveredBar.pct))}%"
+                >
+                  <span>{hoveredBar.timeLabel}</span>
+                  <strong>{hoveredBar.tempLabel}</strong>
+                </div>
+              {/if}
+              <div class="temp-range-track" style={tempBarStyle(card.hourlyTemps)}>
+                {#if hoveredBar?.dateKey === card.dateKey}
+                  <span class="temp-ribbon-dot" style:left="{hoveredBar.pct}%"></span>
+                {/if}
+              </div>
+              <div class="temp-ribbon-axis">
+                <span class="axis-edge">00h</span>
+                {#if card.sunriseHour !== null && card.sunriseLabel}
+                  <span
+                    class="sun-mark sunrise"
+                    style:left="{(card.sunriseHour / 24) * 100}%"
+                    title="Sunrise {card.sunriseLabel}"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                      <path d="M8 2.5v3M8 2.5 6.3 4.2M8 2.5l1.7 1.7" stroke="#fbbf24" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                      <path d="M4.5 11.5a3.5 3.5 0 0 1 7 0" fill="#facc15" />
+                      <path d="M2 12h12" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round" />
+                    </svg>
+                    <span>{card.sunriseLabel}</span>
+                  </span>
+                {/if}
+                {#if card.sunsetHour !== null && card.sunsetLabel}
+                  <span
+                    class="sun-mark sunset"
+                    style:left="{(card.sunsetHour / 24) * 100}%"
+                    title="Sunset {card.sunsetLabel}"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                      <path d="M8 5.5v-3M8 5.5 6.3 3.8M8 5.5l1.7-1.7" stroke="#fb923c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                      <path d="M4.5 11.5a3.5 3.5 0 0 1 7 0" fill="#fb923c" />
+                      <path d="M2 12h12" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round" />
+                    </svg>
+                    <span>{card.sunsetLabel}</span>
+                  </span>
+                {/if}
+                <span class="axis-edge">24h</span>
+              </div>
             </div>
           {/if}
 
@@ -388,7 +517,43 @@
                 <span class="part-rain" class:wet={part.rainMm >= 0.2}>
                   {part.rainMm >= 0.1 ? `${part.rainMm.toFixed(1)} mm` : "0 mm"}
                 </span>
-                <span class="part-wind">{part.windText}</span>
+                <span class="part-wind">
+                  {#if part.windKmh < 8}
+                    <span class="wind-calm">Calm</span>
+                  {:else}
+                    <span>{part.windKmh} km/h</span>
+                    {#if part.windFromDeg !== null}
+                      <span
+                        class="wind-dir-icon"
+                        role="img"
+                        title="Wind from {part.windDir} ({part.windFromDeg}°)"
+                        aria-label="from {part.windDir}"
+                        onpointerdown={(e) => {
+                          e.stopPropagation();
+                          activeWindTip = `${card.dateKey}:${part.key}`;
+                        }}
+                        onpointerenter={() => (activeWindTip = `${card.dateKey}:${part.key}`)}
+                        onpointerleave={() => {
+                          if (activeWindTip === `${card.dateKey}:${part.key}`) activeWindTip = null;
+                        }}
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="13"
+                          height="13"
+                          fill="currentColor"
+                          style:transform="rotate({(part.windFromDeg + 180) % 360}deg)"
+                          aria-hidden="true"
+                        >
+                          <path d="M8 1.8 12.2 13.4 8 10.6 3.8 13.4 8 1.8Z" />
+                        </svg>
+                        {#if activeWindTip === `${card.dateKey}:${part.key}`}
+                          <span class="wind-dir-tip">{part.windDir}</span>
+                        {/if}
+                      </span>
+                    {/if}
+                  {/if}
+                </span>
               </button>
             {/each}
           </div>
@@ -578,13 +743,6 @@
     color: #64748b;
   }
 
-  .spell-card {
-    background: #0f172a;
-    border: 1px solid #1e293b;
-    border-radius: 10px;
-    padding: 8px 12px;
-  }
-
   .loading-state {
     margin: auto;
     color: #94a3b8;
@@ -740,6 +898,18 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
+    min-height: 36px;
+  }
+
+  .wind-warn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fbbf24;
+  }
+
+  .wind-warn-icon.gale {
+    color: #f87171;
   }
 
   .card-title-row {
@@ -795,20 +965,93 @@
     color: #94a3b8;
   }
 
-  .temp-range-track {
+  .temp-ribbon-wrap {
     position: relative;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(148, 163, 184, 0.16);
-    overflow: hidden;
+    padding: 6px 0 2px;
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
   }
 
-  .temp-range-fill {
+  .temp-range-track {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    opacity: 0.94;
+  }
+
+  .temp-ribbon-dot {
+    position: absolute;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 2px solid #0f172a;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  }
+
+  .temp-ribbon-tip {
+    position: absolute;
+    bottom: calc(100% - 2px);
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #0f172a;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: #cbd5e1;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    z-index: 5;
+  }
+
+  .temp-ribbon-tip strong {
+    color: #ffffff;
+  }
+
+  .temp-ribbon-axis {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 4px;
+    height: 15px;
+    font-size: 9.5px;
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .axis-edge {
+    color: #475569;
+  }
+
+  .sun-mark {
     position: absolute;
     top: 0;
-    bottom: 0;
-    border-radius: 999px;
-    background: linear-gradient(90deg, #38bdf8 0%, #fbbf24 65%, #f97316 100%);
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+  }
+
+  .sun-mark.sunrise span {
+    color: #fde68a;
+  }
+
+  .sun-mark.sunset span {
+    color: #fdba74;
   }
 
   .card-summary {
@@ -878,10 +1121,41 @@
 
   .part-wind {
     color: #cbd5e1;
-    text-align: right;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  }
+
+  .wind-calm {
+    color: #64748b;
+  }
+
+  .wind-dir-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #93c5fd;
+    width: 16px;
+    height: 16px;
+  }
+
+  .wind-dir-tip {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    right: 0;
+    background: #0f172a;
+    border: 1px solid #475569;
+    color: #f8fafc;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 6;
   }
 
   .card-foot {

@@ -12,9 +12,9 @@
     },
     "packages/app": {
       "name": "@cosmkiwi/nz-weather-app",
-      "version": "0.1.0",
+      "version": "0.2.3",
       "dependencies": {
-        "@cosmkiwi/anz-address-svelte": "^0.4.3",
+        "@cosmkiwi/anz-address-svelte": "^0.4.4",
         "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
         "@cosmkiwi/nz-weather": "workspace:*",
       },
@@ -27,30 +27,30 @@
     },
     "packages/core": {
       "name": "@cosmkiwi/nz-weather",
-      "version": "0.1.0",
+      "version": "0.2.3",
       "devDependencies": {
         "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
       },
     },
     "packages/packer": {
       "name": "@cosmkiwi/nz-weather-pack",
-      "version": "0.1.0",
+      "version": "0.2.3",
       "dependencies": {
         "@cosmkiwi/nz-weather": "workspace:*",
       },
     },
     "packages/worker": {
       "name": "@cosmkiwi/nz-weather-worker",
-      "version": "0.1.0",
+      "version": "0.2.3",
       "dependencies": {
         "@cosmkiwi/nz-weather": "workspace:*",
       },
     },
   },
   "packages": {
-    "@cosmkiwi/anz-address": ["@cosmkiwi/anz-address@0.4.3", "", {}, "sha512-r3Re57mR9zJ6MEBYJVrkPW6yA44aJH9JaC4isHkcU37w4JnEsd5S4FdyXyniuCvVMw0XxuqZfl0Nn7HaoOLo+g=="],
+    "@cosmkiwi/anz-address": ["@cosmkiwi/anz-address@0.4.4", "", {}, "sha512-wvqT9x0Vj6s0vZpZ+GSofPp36bCCTLfLKceNxg4CBhW7jpD3TBqkvKjkGD0Xitoh7SqMRODsoSyDJgbYMcGYMg=="],
 
-    "@cosmkiwi/anz-address-svelte": ["@cosmkiwi/anz-address-svelte@0.4.3", "", { "dependencies": { "@cosmkiwi/anz-address": "^0.4.3" }, "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-qYjPDg4+gZwjTYGAjboNzDvBuyJ/JC+b/onqDXF2naqGT4fEetIMQ71P3C8bnPo+OJRDKLa2Gqn7jP9+WzuuQA=="],
+    "@cosmkiwi/anz-address-svelte": ["@cosmkiwi/anz-address-svelte@0.4.4", "", { "dependencies": { "@cosmkiwi/anz-address": "^0.4.4" }, "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-AOIFNOv2wLly06jtAZceTaoBTofwPjTNkMHvhAtIeo5IeMqrJHekpEhj8SMoB6QoF63NZVTsgZ04VuE2Ri1kpA=="],
 
     "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.2.8", "", {}, "sha512-YiE5CeNVd5zEkuqaQRT2TdJU+moKv24RNRHGtNXwIaf5+wK1rXIy0pUyUS+6qB5cpFCGCHlrRtA16+buRhvRsQ=="],
 
