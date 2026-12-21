@@ -3,14 +3,19 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AU_EAST_REGION,
+  AU_WEST_REGION,
   assertCWX1GridDimensions,
   CWX1_FLAG_MISSING_SENTINELS,
   CWX1_HEADER_BYTES,
   combinePrecip6Hr,
   decodeCWX1,
   decodeCWX1Header,
+  detectRegionForCoordinate,
   encodeCWX1,
   expectedCWX1ByteLength,
+  EXTENDED_VARIABLES,
+  getRegionProfile,
   NZ_REGION,
   windFromUV,
 } from "../src/index.ts";
@@ -201,6 +206,56 @@ describe("CWX1 binary codec", () => {
     // Mutate header varCount from 4 -> 3
     new DataView(valid.buffer).setUint16(14, 3, true);
     expect(() => decodeCWX1(valid)).toThrow(/varCount mismatch/);
+  });
+
+  test("encodes and decodes 6-plane extended CWX1 frames with tmp2m (int16) and tcdc (uint8)", () => {
+    expect(expectedCWX1ByteLength(161, 97, 6)).toBe(32 + 161 * 97 * 11);
+    expect(expectedCWX1ByteLength(161, 97, EXTENDED_VARIABLES)).toBe(171_819);
+
+    const encoded = encodeCWX1({
+      width: 2,
+      height: 2,
+      forecastHour: 12,
+      validEpochSec: 1797660000n,
+      prmsl: new Float32Array([1012.3, 1008.4, 1015.0, 999.2]),
+      u10: new Float32Array([4.5, -2.1, 0, 12.0]),
+      v10: new Float32Array([-3.2, 1.5, 0, -8.4]),
+      apcp: new Float32Array([0, 1.4, 0.2, 8.6]),
+      tmp2m: new Float32Array([21.4, -3.5, Number.NaN, 34.8]),
+      tcdc: new Float32Array([0, 48, 100, Number.NaN]),
+    });
+    expect(encoded.byteLength).toBe(32 + 4 * 11);
+
+    // Auto-detects 6-plane layout without explicit variables arg
+    const decoded = decodeCWX1(encoded);
+    expect(decoded.header.varCount).toBe(6);
+    expect(decoded.tmp2m).toBeDefined();
+    expect(decoded.tcdc).toBeDefined();
+    expect(decoded.tmp2m![0]).toBeCloseTo(21.4, 1);
+    expect(decoded.tmp2m![1]).toBeCloseTo(-3.5, 1);
+    expect(Number.isNaN(decoded.tmp2m![2])).toBe(true);
+    expect(decoded.tmp2m![3]).toBeCloseTo(34.8, 1);
+    expect(decoded.tcdc![0]).toBe(0);
+    expect(decoded.tcdc![1]).toBe(48);
+    expect(decoded.tcdc![2]).toBe(100);
+    expect(Number.isNaN(decoded.tcdc![3])).toBe(true);
+  });
+});
+
+describe("multi-region profiles (NZ, AU East, AU West)", () => {
+  test("resolves region profiles by slug/ID and detects region from WGS84 coordinates", () => {
+    expect(getRegionProfile("nz")).toEqual(NZ_REGION);
+    expect(getRegionProfile("AU_EAST")).toEqual(AU_EAST_REGION);
+    expect(getRegionProfile("au-west")).toEqual(AU_WEST_REGION);
+    expect(getRegionProfile("unknown")).toBeNull();
+
+    expect(detectRegionForCoordinate(174.78, -41.29)?.slug).toBe("nz");      // Wellington
+    expect(detectRegionForCoordinate(-176.55, -43.95)?.slug).toBe("nz");     // Chatham Islands (antimeridian)
+    expect(detectRegionForCoordinate(151.21, -33.87)?.slug).toBe("au-east"); // Sydney (overlap -> closer to AU East)
+    expect(detectRegionForCoordinate(147.33, -42.88)?.slug).toBe("au-east"); // Hobart
+    expect(detectRegionForCoordinate(115.86, -31.95)?.slug).toBe("au-west"); // Perth
+    expect(detectRegionForCoordinate(130.84, -12.46)?.slug).toBe("au-west"); // Darwin
+    expect(detectRegionForCoordinate(0, 0)).toBeNull();
   });
 });
 

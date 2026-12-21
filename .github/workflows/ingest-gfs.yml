@@ -34,7 +34,7 @@ jobs:
           workspaces: packages/packer/crates/grib2-crop
 
       - name: Install workspace dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile && bun run build:core
 
       - name: Build pure-Rust grib2-crop helper
         run: bun run build:grib2-crop

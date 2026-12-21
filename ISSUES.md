@@ -83,9 +83,9 @@ Audit register tracking peer-review findings from initial v0.1 implementation th
   - **Files:** `packages/packer/crates/grib2-crop/Cargo.toml`
   - **Resolution:** Added `lto = "thin"`, `codegen-units = 1`, and `strip = "symbols"` for faster decoding and a smaller release binary.
 
-- [ ] **PRE-PUB-1 (Before npm publish): Align `packages/core/package.json` to `dist/*.js` + `dist/*.d.ts`**
-  - **Files:** `packages/core/package.json`
-  - **Note:** Currently points `main`/`types`/`exports` to `./src/index.ts` while unpublished. Before publishing `@cosmkiwi/nz-weather` to npm, add a build script emitting `dist/*.js` + `dist/*.d.ts`, put `"types"` first in `exports`, and set `"files": ["dist", "llms.txt", "README.md", "LICENSE"]` to match `bun-polars` and `anz-address`.
+- [x] **PRE-PUB-1 (Before npm publish): Align `packages/core/package.json` to `dist/*.js` + `dist/*.d.ts`**
+  - **Files:** `packages/core/package.json`, `packages/core/tsconfig.build.json`, `THIRD_PARTY_NOTICES.md`, `package.json`
+  - **Resolution:** Added `tsconfig.build.json` (`rewriteRelativeImportExtensions: true`) emitting `dist/*.js` + `dist/*.d.ts`, updated `packages/core/package.json` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]`), added `build:core` into `typecheck`, and added root `THIRD_PARTY_NOTICES.md`.
 
 ---
 
