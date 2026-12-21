@@ -15,10 +15,25 @@
     minHour: number;
     maxHour: number;
     hourFloat: number;
+    windUnit?: "kt" | "kmh";
     onJump: (targetHour: number) => void;
   }
 
-  let { pinLabel, samples, issuedAtMs, minHour, maxHour, hourFloat, onJump }: Props = $props();
+  let {
+    pinLabel,
+    samples,
+    issuedAtMs,
+    minHour,
+    maxHour,
+    hourFloat,
+    windUnit = "kt",
+    onJump,
+  }: Props = $props();
+
+  function formatWindUnit(text: string): string {
+    if (windUnit !== "kmh") return text;
+    return text.replace(/(\d+)\s*kt/g, (_m, n) => `${Math.round(Number(n) * 1.852)} km/h`);
+  }
 
   let rainSpells = $derived(buildRainSpells(samples, issuedAtMs, minHour, maxHour));
   let skySpells = $derived(buildSkySpells(samples, issuedAtMs, minHour, maxHour));
@@ -43,9 +58,9 @@
       <div class="spell-left">
         <span class="spell-loc">{pinLabel}</span>
         {#if hoveredSeg}
-          <span class="spell-detail" class:wet={hoveredSeg.kind === "wet"}>{hoveredSeg.summary}</span>
+          <span class="spell-detail" class:wet={hoveredSeg.kind === "wet"}>{formatWindUnit(hoveredSeg.summary)}</span>
         {:else if activeSeg && activeSeg.kind === "wet"}
-          <span class="spell-detail wet">{activeSeg.summary}</span>
+          <span class="spell-detail wet">{formatWindUnit(activeSeg.summary)}</span>
           {#if nextFine && nextFine.status === "upcoming" && nextFine.targetHour !== null}
             <button
               type="button"
@@ -53,11 +68,11 @@
               onclick={() => onJump(nextFine.targetHour!)}
               title="Jump to start of next fine spell"
             >
-              {nextFine.label}
+              {formatWindUnit(nextFine.label)}
             </button>
           {/if}
         {:else if nextFine}
-          <span class="next-fine-tag" class:is-now={nextFine.status === "now"}>{nextFine.label}</span>
+          <span class="next-fine-tag" class:is-now={nextFine.status === "now"}>{formatWindUnit(nextFine.label)}</span>
         {/if}
       </div>
       <span class="spell-key">
@@ -66,8 +81,8 @@
         <i class="dot mod"></i>Wet
         <i class="dot heavy"></i>Heavy
         <span class="sep">|</span>
-        <i class="dot calm"></i>Calm &lt;10kt
-        <i class="dot strong"></i>20+kt
+        <i class="dot calm"></i>{windUnit === "kmh" ? "Calm <19km/h" : "Calm <10kt"}
+        <i class="dot strong"></i>{windUnit === "kmh" ? "37+km/h" : "20+kt"}
         {#if skySpells.length > 0}
           <span class="sep">|</span>
           <i class="dot sunny"></i>Sun

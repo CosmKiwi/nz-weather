@@ -59,6 +59,8 @@
     windStride?: number;
     viewMode?: "forecast" | "map";
     region?: RegionSlug;
+    pin?: { lon: number; lat: number; label: string };
+    geoPrompted?: boolean;
   }
 
   function loadLayerPrefs(): LayerPrefs {
@@ -96,10 +98,17 @@
       ? savedPrefs.region
       : "oceania";
 
-  let viewMode = $state<"forecast" | "map">(savedPrefs.viewMode === "forecast" ? "forecast" : "map");
+  let viewMode = $state<"forecast" | "map">(
+    savedPrefs.viewMode === "forecast" || savedPrefs.viewMode === "map"
+      ? savedPrefs.viewMode
+      : initialMobile
+        ? "forecast"
+        : "map",
+  );
   let activeRegion = $state<RegionSlug>(initialRegion);
   let locating = $state<boolean>(false);
   let locationError = $state<string | null>(null);
+  let geoPrompted = $state<boolean>(savedPrefs.geoPrompted ?? false);
 
   let showRain = $state<boolean>(savedPrefs.showRain ?? true);
   let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
@@ -118,8 +127,15 @@
   let aboutOpen = $state<boolean>(false);
   let timeJumpOpen = $state<boolean>(false);
 
+  const savedPin =
+    savedPrefs.pin &&
+    typeof savedPrefs.pin.lon === "number" &&
+    typeof savedPrefs.pin.lat === "number" &&
+    typeof savedPrefs.pin.label === "string"
+      ? savedPrefs.pin
+      : null;
   let pin = $state<{ lon: number; lat: number; label: string } | null>(
-    DEFAULT_REGION_PINS[initialRegion],
+    savedPin ?? DEFAULT_REGION_PINS[initialRegion],
   );
   let pinSample = $state<PinSample | null>(null);
   let timelineSamples = $state<readonly PointTimelineSample[]>([]);
@@ -623,13 +639,14 @@
     requestTimelineSample();
   }
 
-  function handleMyLocation() {
+  function handleMyLocation(silent = false) {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      locationError = "Geolocation is not supported in this browser.";
+      if (!silent) locationError = "Geolocation is not supported in this browser.";
       return;
     }
+    geoPrompted = true;
     locating = true;
-    locationError = null;
+    if (!silent) locationError = null;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         void (async () => {
@@ -637,7 +654,9 @@
             const { latitude: lat, longitude: lon } = pos.coords;
             const detected = detectRegionForCoordinate(lon, lat);
             if (!detected) {
-              locationError = `Location (${lat.toFixed(2)}, ${lon.toFixed(2)}) is outside NZ / Australia coverage.`;
+              if (!silent) {
+                locationError = `Location (${lat.toFixed(2)}, ${lon.toFixed(2)}) is outside Oceania coverage.`;
+              }
               return;
             }
             let label = `${Math.abs(lat).toFixed(2)}°S, ${(lon < 0 ? 360 + lon : lon).toFixed(2)}°E`;
@@ -676,7 +695,9 @@
       },
       (err) => {
         locating = false;
-        locationError = err.message || "Could not determine your location.";
+        if (!silent) {
+          locationError = err.message || "Could not determine your location.";
+        }
       },
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
     );
@@ -753,6 +774,8 @@
           windStride,
           viewMode,
           region: activeRegion,
+          pin: pin ?? undefined,
+          geoPrompted,
         }),
       );
     } catch {
@@ -929,6 +952,11 @@
 
       worker.postMessage({ type: "init", manifest: m } satisfies WorkerRequest);
 
+      // Gently request browser location once on first visit (when no pin is saved yet)
+      if (!savedPin && !geoPrompted) {
+        handleMyLocation(true);
+      }
+
       // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
       refreshTimer = setInterval(() => {
         if (document.hidden || !manifest || !worker) return;
@@ -992,7 +1020,12 @@
           Map
         </button>
       </div>
-      <div class="seg-group region-group" role="group" aria-label="Region">
+      <div
+        class="seg-group region-group"
+        class:hide-mobile={viewMode === "forecast"}
+        role="group"
+        aria-label="Region"
+      >
         {#each REGION_LABELS as reg}
           <button
             type="button"
@@ -1006,9 +1039,9 @@
       </div>
       {#if manifest}
         <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
-        <span class="pill" class:stale={isStale}>
-          {isStale ? "Stale (>12h)" : "Fresh"}
-        </span>
+        {#if isStale}
+          <span class="pill stale">Stale (&gt;12h)</span>
+        {/if}
       {/if}
       {#if viewMode === "map"}
         <button
@@ -1052,6 +1085,10 @@
       {pinSample}
       samples={timelineSamples}
       issuedAtMs={manifest ? Date.parse(manifest.issuedAt) : Date.now()}
+      {minHour}
+      {maxHour}
+      {hourFloat}
+      {modelResLabel}
       region={activeRegion}
       {locating}
       {locationError}
@@ -1346,6 +1383,17 @@
           </section>
 
           <section>
+            <h3>Location Privacy</h3>
+            <p>
+              <strong>We never record, store, or track your location.</strong> Your GPS coordinates
+              and saved pin stay strictly in your browser (<code>localStorage</code>). When you tap
+              <em>My Location</em>, your coordinates are sent once to our stateless
+              <code>@cosmkiwi/anz-address</code> reverse-geocode endpoint solely to look up your
+              suburb/town name and are immediately discarded.
+            </p>
+          </section>
+
+          <section>
             <h3>Copyright &amp; Open-Source License</h3>
             <p>
               © 2026 CosmKiwi. Software licensed under the <strong>MIT License</strong>.
@@ -1384,6 +1432,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .brand strong {
+    white-space: nowrap;
   }
 
   .pill {
@@ -2025,7 +2077,22 @@
 
     .brand {
       width: 100%;
+      flex-wrap: wrap;
       gap: 6px;
+    }
+
+    .region-group {
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .region-group::-webkit-scrollbar {
+      display: none;
+    }
+
+    .region-group.hide-mobile {
+      display: none;
     }
 
     .model-pill {
