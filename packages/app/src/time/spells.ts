@@ -4,10 +4,14 @@ export interface PointTimelineSample {
   readonly hour: number;
   readonly rain3HrMm: number;
   readonly windKnots: number;
+  readonly windFromDeg?: number;
+  readonly tmp2mC?: number;
+  readonly tcdcPct?: number;
 }
 
 export type RainIntensity = "fine" | "light" | "moderate" | "heavy";
 export type WindBand = "calm" | "breezy" | "strong" | "gale";
+export type SkyBand = "sunny" | "partly" | "cloudy";
 
 export interface RainSpellSegment {
   readonly kind: "fine" | "wet";
@@ -36,6 +40,98 @@ export interface WindSpellSegment {
   readonly maxWindKnots: number;
   readonly confidence: number;
   readonly tooltip: string;
+}
+
+export interface SkySpellSegment {
+  readonly band: SkyBand;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly durationHours: number;
+  readonly leftPct: number;
+  readonly widthPct: number;
+  readonly avgCloudPct: number;
+  readonly confidence: number;
+  readonly tooltip: string;
+}
+
+export function classifySkyBand(tcdcPct: number): SkyBand | null {
+  if (!Number.isFinite(tcdcPct)) return null;
+  if (tcdcPct < 25) return "sunny";
+  if (tcdcPct < 70) return "partly";
+  return "cloudy";
+}
+
+function skyBandLabel(b: SkyBand): string {
+  return b === "sunny" ? "Clear / Sunny (<25% cloud)" : b === "partly" ? "Partly Cloudy (25–70%)" : "Overcast (70%+ cloud)";
+}
+
+/**
+ * Groups sorted 3-hourly point samples into contiguous Sky / Cloud cover bands
+ * (Sunny / Partly Cloudy / Overcast) powered by GFS `TCDC`.
+ * Returns `[]` cleanly when `tcdcPct` is absent (4-plane v0.1 frames).
+ */
+export function buildSkySpells(
+  samples: readonly PointTimelineSample[],
+  issuedAtMs: number,
+  minHour: number,
+  maxHour: number,
+): SkySpellSegment[] {
+  if (samples.length < 2 || maxHour <= minHour) return [];
+  const hasCloud = samples.some((s) => Number.isFinite(s.tcdcPct));
+  if (!hasCloud) return [];
+
+  const span = maxHour - minHour;
+  const segments: SkySpellSegment[] = [];
+
+  let i = 0;
+  while (i < samples.length - 1) {
+    const firstNext = samples[i + 1]!;
+    const band = classifySkyBand(firstNext.tcdcPct ?? Number.NaN);
+    if (!band) {
+      i++;
+      continue;
+    }
+    const startHour = samples[i]!.hour;
+    let endHour = firstNext.hour;
+    let cloudSum = firstNext.tcdcPct!;
+    let cloudCount = 1;
+
+    let j = i + 1;
+    while (j < samples.length - 1) {
+      const next = samples[j + 1]!;
+      const nextBand = classifySkyBand(next.tcdcPct ?? Number.NaN);
+      if (nextBand !== band) break;
+      endHour = next.hour;
+      cloudSum += next.tcdcPct!;
+      cloudCount++;
+      j++;
+    }
+
+    const durationHours = endHour - startHour;
+    const leftPct = Math.max(0, ((startHour - minHour) / span) * 100);
+    const rightPct = Math.min(100, ((endHour - minHour) / span) * 100);
+    const widthPct = Math.max(0, rightPct - leftPct);
+    const durStr = formatDurationCompact(durationHours);
+    const avgCloudPct = Math.round(cloudSum / cloudCount);
+    const startStr = formatNzTime(issuedAtMs + startHour * 3600_000);
+    const endStr = formatNzTime(issuedAtMs + endHour * 3600_000);
+
+    segments.push({
+      band,
+      startHour,
+      endHour,
+      durationHours,
+      leftPct,
+      widthPct,
+      avgCloudPct,
+      confidence: spellConfidence((startHour + endHour) * 0.5),
+      tooltip: `${skyBandLabel(band)} for ${durStr} (avg ${avgCloudPct}%): ${startStr} → ${endStr}`,
+    });
+
+    i = j;
+  }
+
+  return segments;
 }
 
 export interface NextFineSummary {

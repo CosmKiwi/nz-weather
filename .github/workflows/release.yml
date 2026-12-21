@@ -63,6 +63,7 @@ jobs:
 
       - name: Run full verification suite (Bun tests, Rust tests, Typecheck, Build)
         run: |
+          bun run build:core
           bun test
           cargo test --manifest-path packages/packer/crates/grib2-crop/Cargo.toml
           bun run typecheck

@@ -1,7 +1,11 @@
 import { S3Client } from "bun";
 import { join } from "node:path";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
-import type { BundleEntry, WeatherManifest } from "@cosmkiwi/nz-weather";
+import {
+  getRegionProfile,
+  type BundleEntry,
+  type WeatherManifest,
+} from "@cosmkiwi/nz-weather";
 
 export type TransportEncoding = "gzip" | "br" | "identity";
 
@@ -90,6 +94,10 @@ export async function publishRunToR2(
       };
     })();
 
+  const regionSlug = getRegionProfile(manifest.region)?.slug ?? "nz";
+  const isDefaultNz = regionSlug === "nz";
+  const r2Prefix = isDefaultNz ? "data" : `data/${regionSlug}`;
+
   const keysToUpload = manifest.frames.map((f) => f.path);
   if (manifest.bundle) {
     keysToUpload.push(manifest.bundle.path);
@@ -103,7 +111,7 @@ export async function publishRunToR2(
       const relPath = keysToUpload[idx++]!;
       const raw = new Uint8Array(await Bun.file(join(outDir, relPath)).arrayBuffer());
       const body = encodeTransportPayload(raw, encoding);
-      const r2Key = `data/${relPath}`;
+      const r2Key = `${r2Prefix}/${relPath}`;
 
       await writer.write(r2Key, body, {
         type: "application/octet-stream",
@@ -138,13 +146,20 @@ export async function publishRunToR2(
     bundle: updatedBundle,
   };
 
-  await writer.write("data/manifest.json", JSON.stringify(updatedManifest, null, 2), {
+  const manifestJson = JSON.stringify(updatedManifest, null, 2);
+  await writer.write(`data/${regionSlug}/manifest.json`, manifestJson, {
     type: "application/json; charset=utf-8",
   });
+  if (isDefaultNz) {
+    // Backwards-compatible default alias for v0.1/v0.2.1 clients
+    await writer.write("data/manifest.json", manifestJson, {
+      type: "application/json; charset=utf-8",
+    });
+  }
 
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
   console.log(
-    `[r2] Published ${keysToUpload.length} blobs + data/manifest.json to r2://${config.bucket} (${encoding}) in ${elapsedSec}s`,
+    `[r2] Published ${keysToUpload.length} blobs + data/${regionSlug}/manifest.json${isDefaultNz ? " (+ data/manifest.json)" : ""} to r2://${config.bucket} (${encoding}) in ${elapsedSec}s`,
   );
   return updatedManifest;
 }

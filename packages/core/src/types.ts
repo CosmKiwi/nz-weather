@@ -1,6 +1,8 @@
-export type VariableName = "prmsl" | "u10" | "v10" | "apcp";
+export type VariableName = "prmsl" | "u10" | "v10" | "apcp" | "tmp2m" | "tcdc";
 
-export type VariableDType = "int16" | "uint16";
+export type VariableDType = "int16" | "uint16" | "uint8";
+
+export type RegionSlug = "nz" | "au-east" | "au-west" | "sw-pacific" | "oceania";
 
 export interface VariableSpec {
   readonly name: VariableName;
@@ -23,6 +25,7 @@ export interface GridSpec {
 
 export interface RegionProfile {
   readonly id: string;
+  readonly slug: RegionSlug;
   readonly name: string;
   readonly grid: GridSpec;
   readonly longitudeTransform: string;
@@ -108,4 +111,8 @@ export interface DecodedWeatherFrame {
   readonly u10: Float32Array;
   readonly v10: Float32Array;
   readonly apcp: Float32Array;
+  /** Optional 2-m air temperature plane (°C), present in 6-variable CWX1 frames. */
+  readonly tmp2m?: Float32Array;
+  /** Optional total cloud cover plane (0–100%), present in 6-variable CWX1 frames. */
+  readonly tcdc?: Float32Array;
 }

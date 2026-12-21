@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+import { buildDailyForecastCards, pickWeatherIcon } from "../src/time/forecast-cards.ts";
+import { buildSkySpells, type PointTimelineSample } from "../src/time/spells.ts";
+
+describe("Daily forecast cards & Sky spells", () => {
+  const ISSUED_MS = Date.parse("2026-12-20T12:00:00Z"); // Mon 21 Dec 01:00 NZDT
+  const NOW_MS = Date.parse("2026-12-20T20:00:00Z"); // Mon 21 Dec 09:00 NZDT
+
+  test("groups 3-hourly samples into Morning/Afternoon/Evening/Overnight cards with Hi/Lo C and km/h wind", () => {
+    const samples: PointTimelineSample[] = [
+      { hour: 0, rain3HrMm: 0.0, windKnots: 5, windFromDeg: 315, tmp2mC: 14.2, tcdcPct: 10 },  // 01:00 overnight
+      { hour: 6, rain3HrMm: 0.0, windKnots: 8, windFromDeg: 320, tmp2mC: 17.5, tcdcPct: 15 },  // 07:00 morning
+      { hour: 12, rain3HrMm: 0.1, windKnots: 12, windFromDeg: 310, tmp2mC: 22.8, tcdcPct: 20 }, // 13:00 afternoon
+      { hour: 18, rain3HrMm: 2.4, windKnots: 16, windFromDeg: 180, tmp2mC: 18.1, tcdcPct: 85 }, // 19:00 evening
+      { hour: 30, rain3HrMm: 0.0, windKnots: 6, windFromDeg: 90, tmp2mC: 20.0, tcdcPct: 40 },   // Tue 07:00 morning
+      { hour: 36, rain3HrMm: 0.0, windKnots: 10, windFromDeg: 90, tmp2mC: 24.4, tcdcPct: 12 },  // Tue 13:00 afternoon
+    ];
+
+    const cards = buildDailyForecastCards(samples, ISSUED_MS, "nz", NOW_MS);
+    expect(cards).toHaveLength(2);
+
+    const today = cards[0]!;
+    expect(today.title).toBe("Today");
+    expect(today.highC).toBe(23);
+    expect(today.lowC).toBe(14);
+    expect(today.totalRainMm).toBeCloseTo(2.5, 1);
+    expect(today.parts.map((p) => p.key)).toEqual(["morning", "afternoon", "evening", "overnight"]);
+    expect(today.parts[0]!.icon).toBe("sun");
+    expect(today.parts[2]!.icon).toBe("light-rain");
+    expect(today.parts[2]!.windText).toContain("km/h S");
+    expect(today.summary).toContain("evening showers");
+
+    const tomorrow = cards[1]!;
+    expect(tomorrow.title).toBe("Tomorrow");
+    expect(tomorrow.highC).toBe(24);
+    expect(tomorrow.totalRainMm).toBe(0);
+    expect(tomorrow.icon).toBe("partly-cloudy");
+  });
+
+  test("pickWeatherIcon classifies sun, partly-cloudy, cloud, light-rain, and heavy-rain", () => {
+    expect(pickWeatherIcon(0, 10)).toBe("sun");
+    expect(pickWeatherIcon(0, 45)).toBe("partly-cloudy");
+    expect(pickWeatherIcon(0, 85)).toBe("cloud");
+    expect(pickWeatherIcon(1.2, 90)).toBe("light-rain");
+    expect(pickWeatherIcon(6.0, 100)).toBe("heavy-rain");
+  });
+
+  test("buildSkySpells groups contiguous sunny/partly/cloudy periods and returns [] when tcdc is absent", () => {
+    const noCloud: PointTimelineSample[] = [
+      { hour: 0, rain3HrMm: 0, windKnots: 5 },
+      { hour: 3, rain3HrMm: 0, windKnots: 5 },
+    ];
+    expect(buildSkySpells(noCloud, ISSUED_MS, 0, 3)).toEqual([]);
+
+    const withCloud: PointTimelineSample[] = [
+      { hour: 0, rain3HrMm: 0, windKnots: 5, tcdcPct: 10 },
+      { hour: 3, rain3HrMm: 0, windKnots: 5, tcdcPct: 15 }, // sunny
+      { hour: 6, rain3HrMm: 0, windKnots: 5, tcdcPct: 50 }, // partly
+      { hour: 9, rain3HrMm: 0, windKnots: 5, tcdcPct: 90 }, // cloudy
+    ];
+    const sky = buildSkySpells(withCloud, ISSUED_MS, 0, 9);
+    expect(sky.map((s) => s.band)).toEqual(["sunny", "partly", "cloudy"]);
+  });
+});

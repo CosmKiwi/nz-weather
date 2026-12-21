@@ -13,21 +13,32 @@
 
 ---
 
-## `v0.2.0` — Mobile UX, Natural Earth Coastline & Pan/Zoom (Ready to Ship)
+## `v0.2.0` & `v0.2.1` — Mobile UX, Natural Earth Basemap, Pan/Zoom & Safari Fix (Shipped)
 
 - [x] **Social Preview Cards (`v0.1.2`):** Bundled `og-preview.jpg` + Open Graph & Twitter Card meta tags served via Cloudflare Worker `[assets]`.
 - [x] **Interactive Pan & Zoom (`1×–8×`) & `ViewportState`:** Canvas2D-agnostic `ViewportState` (`centerLon`, `centerLat`, `zoom`, `widthPx`, `heightPx`) over monotonic `150°E..190°E` (ready for `@cosmkiwi/spatial-gl` in Phase 4), wheel/pinch zoom around cursor, pointer-drag pan with zero WASM recomputation, offscreen static basemap + coastline stroke cache, and zoom-adaptive wind-barb stride.
 - [x] **Higher-Resolution Natural Earth 1:10m Coastline & Place Labels (Public Domain / CC0):** Offline-compiled via `scripts/build-coastline.ts` (`cosmkiwi-spatial-core` `clipWkbToBounds`, `geometryBoundsWkb`, Visvalingam-Whyatt `simplifyWkb` with `preserveTopology: true`, Chatham Islands wrapped `lon < 0 ? lon + 360 : lon` — 22 polygons, 1,221 vertices, ~19.8 KB raw / ~6.3 KB gz) plus `scripts/build-places.ts` (45 zoom-tiered NZ & Tasman places, ~1.07 KB gz, pixel-density tiers, 3-position collision avoidance, white halo above rain wash, `Places` toggle).
 - [x] **Mobile-First `< 768px` Layout & Touch UX:** Portrait zoom-to-fit centered on NZ, full-bleed map default with live Location Pill / `← Map` toggle, collapsible `Layers` popover with persisted `localStorage` preferences, compact icon Play/Pause button, refined wind-barb hierarchy, zero-overlap rain legend & telemetry, and clean portrait day ticks.
 - [x] **Spell Ribbon Refinements (`SpellBar`):** Compact clickable **Next fine** indicator, subtle progressive confidence opacity fade for extended-range spells (Days 5–10), and active/hovered wet-spell rainfall-total summary.
+- [x] **Safari / iPadOS Fix & Light-Shower Band (`v0.2.1`):** Replaced `using` in `spatial.worker.ts` with explicit `try/finally .free()` for WebKit compatibility and added a soft `0.2–0.5 mm` light-shower rainfall tier.
 
 ---
 
-## `v0.2.1` — Packer Batching, npm Packaging & Trans-Tasman Expansion (Next)
+## `v0.2.2` — Packer Speed, Temp/Cloud Planes, Multi-Region Profiles & npm Packaging (Ready to Ship)
 
-- [ ] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE"]`) and add `THIRD_PARTY_NOTICES.md` matching `bun-polars` and `anz-address`.
-- [ ] **In-Memory `grib2-crop --batch` Mode:** Use `grib::from_bytes()` over stdin/stdout to eliminate ~320 per-run process spawns and temp `.grib2` disk I/O in `packages/packer`.
-- [ ] **Parameterized Region Cropping & `AU` / `ANZ` Profiles:** Parameterize `grib2-crop` bbox flags (`--lon-min`, `--lat-min`, `--width`, `--height`), add `AU_REGION` / `SW_PACIFIC_REGION` / `ANZ_REGION` profiles in `packages/core/src/regions.ts`, compile Natural Earth 1:10m AU/SW Pacific coastlines, and add a region switcher in `packages/app` (using `<AddressComplete country="au" mode="edge" />` for 0 KB AU address lookup).
+- [x] **In-Memory `grib2-crop batch` Mode:** Stream GRIB2 slices via stdin/stdout (`grib::from_bytes()`) with parameterized crop flags (`--lon-min`, `--lat-min`, `--width`, `--height`) to eliminate ~320 process spawns and temp `.grib2` disk I/O per run.
+- [x] **Add `TMP:2 m above ground` & `TCDC:entire atmosphere` to `CWX1`:** Leverage `CWX1`'s dynamic `varCount` / plane table (`tmp2m` as `int16` 0.1 °C, `tcdc` as `uint8` 0–100% cloud cover) while keeping `decodeCWX1()` 100% backwards-compatible with 4-plane v0.1 frames and `golden-2x2.cwx1`. Expose `tmp2mC` and `tcdcPct` in `/api/point` and `/mcp`.
+- [x] **Regional Profiles & Backwards-Compatible R2 Layout:** Add `oceania` (`110°E..205°E, -52°S..-6°S`, `0.50°` overview `191×93`), `au-west` (`110°E..138°E, -38°S..-10°S`, `113×113`), `au-east` (`132°E..160°E, -46°S..-10°S`, `113×145`), `nz` (`150°E..190°E, -52°S..-28°S`, `161×97`), and `sw-pacific` (`160°E..205°E, -28°S..-6°S`, `181×89`). Serve under `data/{region}/manifest.json` while keeping `data/manifest.json` aliased to `nz`. Extend Natural Earth 1:10m coastline & places compilers across `110°E..205°E, -52°S..-6°S`.
+- [x] **npm Packaging (`PRE-PUB-1`) & Notices:** Align `packages/core/package.json` to compiled `dist/*.js` + `dist/*.d.ts` (`"types"` first in `exports`, `"files": ["dist", "llms.txt", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]`) and add `THIRD_PARTY_NOTICES.md`.
+
+---
+
+## `v0.2.3` — Everyday "Simple Mode" (`Forecast | Map`) & Region Switcher (Ready to Ship)
+
+- [x] **Top-Level `Forecast | Map` Toggle:** Persisted in `localStorage` so everyday users can jump straight to a clean daily forecast view alongside the 60 FPS synoptic map.
+- [x] **`📍 My Location` & ANZ Address Search:** `navigator.geolocation` + reverse-geocode via `@cosmkiwi/anz-address` `/api/reverse` + `<AddressComplete country="anz" mode="edge" />` with automatic region detection (`nz` / `au-east` / `au-west`) from `(lat, lon)`.
+- [x] **Swipeable 10-Day Forecast Cards (`scroll-snap-type: x mandatory`):** Plain-English day summary, Hi/Lo °C, crisp SVG weather icons (Sun / Partly Cloudy / Cloud / Light Rain / Heavy Rain), 4 time-of-day rows (Morning, Afternoon, Evening, Overnight) with icon, °C, expected rain (mm), and plain-English wind in km/h, plus a `View on Map →` jump button.
+- [x] **Region Switcher (`NZ | AU East | AU West`) & Sunny/Cloudy `SpellBar`:** Compact region switcher persisted in `localStorage` and Sunny/Partly Cloudy/Overcast ribbon in `SpellBar` powered by `tcdc` (plus optional subtle map-edge nudge when panning toward an adjacent region).
 
 ---
 

@@ -2,8 +2,11 @@ import {
   assertCWX1GridDimensions,
   combinePrecip6Hr,
   decodeCWX1,
+  detectRegionForCoordinate,
+  getRegionProfile,
   windFromUV,
   type GridSpec,
+  type RegionSlug,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
 import { LLMS_TXT } from "./llms-text.ts";
@@ -84,7 +87,7 @@ export function isSafeDataKey(key: string): boolean {
 }
 
 function buildDataHeaders(key: string, meta: R2ObjectMetaLike): Headers {
-  const isManifest = key === "data/manifest.json";
+  const isManifest = key === "data/manifest.json" || key.endsWith("/manifest.json");
   const headers = new Headers(CORS_HEADERS);
   headers.set(
     "Content-Type",
@@ -149,10 +152,28 @@ export function sampleGridBilinearTS(
   return top + (bot - top) * fy;
 }
 
-async function readManifest(bucket: R2BucketLike): Promise<WeatherManifest | null> {
-  const obj = await bucket.get("data/manifest.json");
-  if (!obj) return null;
-  return JSON.parse(await obj.text()) as WeatherManifest;
+async function readManifest(
+  bucket: R2BucketLike,
+  regionSlug: RegionSlug = "nz",
+): Promise<WeatherManifest | null> {
+  const primary = await bucket.get(`data/${regionSlug}/manifest.json`);
+  if (primary) return JSON.parse(await primary.text()) as WeatherManifest;
+  if (regionSlug === "nz") {
+    const legacy = await bucket.get("data/manifest.json");
+    if (legacy) return JSON.parse(await legacy.text()) as WeatherManifest;
+  }
+  return null;
+}
+
+async function readRegionFrameObj(
+  bucket: R2BucketLike,
+  regionSlug: RegionSlug,
+  relPath: string,
+): Promise<R2ObjectLike | null> {
+  if (regionSlug === "nz") {
+    return (await bucket.get(`data/${relPath}`)) ?? (await bucket.get(`data/nz/${relPath}`));
+  }
+  return bucket.get(`data/${regionSlug}/${relPath}`);
 }
 
 async function readRawFrameBytes(obj: R2ObjectLike): Promise<ArrayBuffer> {
@@ -179,10 +200,28 @@ async function queryPointForecast(
   lat: number,
   lon: number,
   requestedHour: number,
+  requestedRegion?: string | null,
 ) {
-  const manifest = await readManifest(bucket);
+  let regionSlug: RegionSlug;
+  if (requestedRegion && requestedRegion.trim().length > 0) {
+    const resolved = getRegionProfile(requestedRegion);
+    if (!resolved) {
+      return {
+        error: `Unknown region "${requestedRegion}" (expected nz, au-east, or au-west)`,
+        status: 400 as const,
+      };
+    }
+    regionSlug = resolved.slug;
+  } else {
+    regionSlug = detectRegionForCoordinate(lon, lat)?.slug ?? "nz";
+  }
+
+  const manifest = await readManifest(bucket, regionSlug);
   if (!manifest) {
-    return { error: "No published weather manifest found in R2", status: 503 as const };
+    return {
+      error: `No published weather manifest found in R2 for region "${regionSlug}"`,
+      status: 503 as const,
+    };
   }
 
   let nearest = manifest.frames[0];
@@ -198,7 +237,7 @@ async function queryPointForecast(
     return { error: "Manifest contains no frames", status: 503 as const };
   }
 
-  const frameObj = await bucket.get(`data/${nearest.path}`);
+  const frameObj = await readRegionFrameObj(bucket, regionSlug, nearest.path);
   if (!frameObj) {
     return { error: `Frame ${nearest.path} not found in R2`, status: 404 as const };
   }
@@ -208,7 +247,7 @@ async function queryPointForecast(
   let rain6HrPlane = frame.apcp;
   const prevEntry = manifest.frames.find((f) => f.hour === nearest!.hour - 3);
   if (prevEntry) {
-    const prevObj = await bucket.get(`data/${prevEntry.path}`);
+    const prevObj = await readRegionFrameObj(bucket, regionSlug, prevEntry.path);
     if (prevObj) {
       const prevFrame = decodeCWX1(await readRawFrameBytes(prevObj), manifest.variables);
       assertCWX1GridDimensions(prevFrame.header, manifest.grid);
@@ -228,6 +267,8 @@ async function queryPointForecast(
   const v10 = sampleGridBilinearTS(frame.v10, manifest.grid, lon, lat);
   const rain3HrMm = sampleGridBilinearTS(frame.apcp, manifest.grid, lon, lat);
   const rain6HrMm = sampleGridBilinearTS(rain6HrPlane, manifest.grid, lon, lat);
+  const rawTmp2m = frame.tmp2m ? sampleGridBilinearTS(frame.tmp2m, manifest.grid, lon, lat) : Number.NaN;
+  const rawTcdc = frame.tcdc ? sampleGridBilinearTS(frame.tcdc, manifest.grid, lon, lat) : Number.NaN;
   const wind = windFromUV(u10, v10);
 
   return {
@@ -251,6 +292,8 @@ async function queryPointForecast(
         windFromDeg: Math.round(wind.fromDeg),
         rain3HrMm: Number(rain3HrMm.toFixed(1)),
         rain6HrMm: Number(rain6HrMm.toFixed(1)),
+        ...(Number.isFinite(rawTmp2m) ? { tmp2mC: Number(rawTmp2m.toFixed(1)) } : {}),
+        ...(Number.isFinite(rawTcdc) ? { tcdcPct: Math.round(rawTcdc) } : {}),
       },
       source: manifest.source,
     },
@@ -261,22 +304,35 @@ const MCP_TOOLS = [
   {
     name: "nz_weather_manifest",
     description:
-      "Returns the latest NOAA GFS 0.25deg NZ/Tasman weather manifest (runId, issuedAt, expiresAt, available forecast hours, and provenance).",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      "Returns the latest NOAA GFS 0.25deg weather manifest (runId, issuedAt, expiresAt, available forecast hours, and provenance) for nz, au-east, or au-west.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        region: {
+          type: "string",
+          description: "Optional region slug: nz (default), au-east, or au-west",
+        },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: "nz_weather_point_forecast",
     description:
-      "Returns a bilinearly interpolated 0.25deg GFS model grid estimate (MSLP hPa, 10m wind knots/direction, 3-hr & 6-hr rainfall mm) for any NZ/Tasman coordinate. Requested hour snaps to the nearest available 3-hour forecast frame.",
+      "Returns a bilinearly interpolated 0.25deg GFS model grid estimate (MSLP hPa, 10m wind knots/direction, 3-hr & 6-hr rainfall mm, 2m temperature °C, and cloud cover %) for any NZ or Australian coordinate. Region auto-detects from (lat, lon) and requested hour snaps to the nearest available 3-hour forecast frame.",
     inputSchema: {
       type: "object",
       required: ["lat", "lon"],
       properties: {
-        lat: { type: "number", description: "Latitude in WGS84 degrees (-52 to -28)" },
-        lon: { type: "number", description: "Longitude in WGS84 degrees (150..180 or -180..-170)" },
+        lat: { type: "number", description: "Latitude in WGS84 degrees (-52 to -10)" },
+        lon: { type: "number", description: "Longitude in WGS84 degrees (110..180 or -180..-170)" },
         hour: {
           type: "number",
           description: "Forecast lead time in hours (0..240, snaps to nearest 3-hr step; default 0)",
+        },
+        region: {
+          type: "string",
+          description: "Optional region override: nz, au-east, or au-west (auto-detected if omitted)",
         },
       },
       additionalProperties: false,
@@ -303,7 +359,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.1" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.2" },
         capabilities: { tools: {} },
       },
     });
@@ -318,7 +374,16 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
     const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
 
     if (name === "nz_weather_manifest") {
-      const manifest = await readManifest(env.WEATHER_BUCKET);
+      const regionRaw = typeof args.region === "string" ? args.region : "nz";
+      const profile = getRegionProfile(regionRaw);
+      if (!profile) {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: `Unknown region: ${regionRaw}` }] },
+        });
+      }
+      const manifest = await readManifest(env.WEATHER_BUCKET, profile.slug);
       if (!manifest) {
         return jsonResponse({
           jsonrpc: "2.0",
@@ -346,6 +411,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       const lat = args.lat;
       const lon = args.lon;
       const hour = args.hour !== undefined ? Number(args.hour) : 0;
+      const regionArg = typeof args.region === "string" ? args.region : undefined;
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(hour)) {
         return jsonResponse({
           jsonrpc: "2.0",
@@ -353,7 +419,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
           result: { isError: true, content: [{ type: "text", text: "Invalid lat/lon/hour" }] },
         });
       }
-      const res = await queryPointForecast(env.WEATHER_BUCKET, lat, lon, hour);
+      const res = await queryPointForecast(env.WEATHER_BUCKET, lat, lon, hour, regionArg);
       if ("error" in res) {
         return jsonResponse({
           jsonrpc: "2.0",
@@ -423,19 +489,29 @@ export default {
       }
 
       if (request.method === "HEAD") {
-        const meta = await env.WEATHER_BUCKET.head(key);
+        let meta = await env.WEATHER_BUCKET.head(key);
+        let resolvedKey = key;
+        if (!meta && key.startsWith("data/nz/")) {
+          resolvedKey = `data/${key.slice("data/nz/".length)}`;
+          meta = await env.WEATHER_BUCKET.head(resolvedKey);
+        }
         if (!meta) return new Response(null, { status: 404, headers: CORS_HEADERS });
-        return new Response(null, { status: 200, headers: buildDataHeaders(key, meta) });
+        return new Response(null, { status: 200, headers: buildDataHeaders(resolvedKey, meta) });
       }
 
-      const obj = await env.WEATHER_BUCKET.get(key);
+      let obj = await env.WEATHER_BUCKET.get(key);
+      let resolvedKey = key;
+      if (!obj && key.startsWith("data/nz/")) {
+        resolvedKey = `data/${key.slice("data/nz/".length)}`;
+        obj = await env.WEATHER_BUCKET.get(resolvedKey);
+      }
       if (!obj) {
         return jsonResponse({ error: "Not found" }, 404);
       }
 
       const init: ResponseInit & { encodeBody?: "automatic" | "manual" } = {
         status: 200,
-        headers: buildDataHeaders(key, obj),
+        headers: buildDataHeaders(resolvedKey, obj),
         // Tell Cloudflare Workers (workerd) the R2 stream is already pre-compressed
         // so it does NOT double-gzip responses that carry Content-Encoding: gzip.
         ...(obj.httpMetadata?.contentEncoding ? { encodeBody: "manual" } : {}),
@@ -460,7 +536,8 @@ export default {
           400,
         );
       }
-      const res = await queryPointForecast(env.WEATHER_BUCKET, lat, lon, hour);
+      const regionParam = url.searchParams.get("region");
+      const res = await queryPointForecast(env.WEATHER_BUCKET, lat, lon, hour, regionParam);
       if ("error" in res) {
         return jsonResponse({ error: res.error }, res.status);
       }

@@ -44,6 +44,10 @@ let basemapCache: BasemapCache | null = null;
 function basemapCacheKey(proj: MapProjection, dpr: number): string {
   return [
     dpr.toFixed(2),
+    proj.lonMin.toFixed(2),
+    proj.lonMax.toFixed(2),
+    proj.latMin.toFixed(2),
+    proj.latMax.toFixed(2),
     proj.widthPx,
     proj.heightPx,
     proj.offsetX.toFixed(2),

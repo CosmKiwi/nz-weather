@@ -24,6 +24,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Build @cosmkiwi/nz-weather dist
+        run: bun run build:core
+
       - name: Run unit tests (core, packer, worker, app)
         run: bun test
 

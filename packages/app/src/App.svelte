@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
-  import { windFromUV, type WeatherManifest } from "@cosmkiwi/nz-weather";
+  import {
+    detectRegionForCoordinate,
+    windFromUV,
+    type RegionSlug,
+    type WeatherManifest,
+  } from "@cosmkiwi/nz-weather";
+  import ForecastView from "./components/ForecastView.svelte";
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { RAIN_BAND_PALETTE } from "./map/layers.ts";
@@ -51,6 +57,8 @@
     showPlaces?: boolean;
     showTelemetry?: boolean;
     windStride?: number;
+    viewMode?: "forecast" | "map";
+    region?: RegionSlug;
   }
 
   function loadLayerPrefs(): LayerPrefs {
@@ -62,7 +70,36 @@
     }
   }
 
+  const DEFAULT_REGION_PINS: Record<RegionSlug, { lon: number; lat: number; label: string }> = {
+    nz: { lon: 174.7762, lat: -41.2865, label: "Wellington" },
+    "au-east": { lon: 151.2093, lat: -33.8688, label: "Sydney" },
+    "au-west": { lon: 115.8605, lat: -31.9505, label: "Perth" },
+    "sw-pacific": { lon: 178.4419, lat: -18.1416, label: "Suva" },
+    oceania: { lon: 174.7762, lat: -41.2865, label: "Wellington" },
+  };
+
+  const REGION_LABELS: readonly { slug: RegionSlug; label: string }[] = [
+    { slug: "oceania", label: "Oceania" },
+    { slug: "au-west", label: "AU West" },
+    { slug: "au-east", label: "AU East" },
+    { slug: "nz", label: "NZ" },
+    { slug: "sw-pacific", label: "Pacific" },
+  ];
+
   const savedPrefs = loadLayerPrefs();
+  const initialRegion: RegionSlug =
+    savedPrefs.region === "nz" ||
+    savedPrefs.region === "au-east" ||
+    savedPrefs.region === "au-west" ||
+    savedPrefs.region === "sw-pacific" ||
+    savedPrefs.region === "oceania"
+      ? savedPrefs.region
+      : "oceania";
+
+  let viewMode = $state<"forecast" | "map">(savedPrefs.viewMode === "forecast" ? "forecast" : "map");
+  let activeRegion = $state<RegionSlug>(initialRegion);
+  let locating = $state<boolean>(false);
+  let locationError = $state<string | null>(null);
 
   let showRain = $state<boolean>(savedPrefs.showRain ?? true);
   let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
@@ -81,11 +118,9 @@
   let aboutOpen = $state<boolean>(false);
   let timeJumpOpen = $state<boolean>(false);
 
-  let pin = $state<{ lon: number; lat: number; label: string } | null>({
-    lon: 174.7762,
-    lat: -41.2865,
-    label: "Wellington",
-  });
+  let pin = $state<{ lon: number; lat: number; label: string } | null>(
+    DEFAULT_REGION_PINS[initialRegion],
+  );
   let pinSample = $state<PinSample | null>(null);
   let timelineSamples = $state<readonly PointTimelineSample[]>([]);
 
@@ -259,6 +294,10 @@
     if (!manifest) return false;
     return Date.now() > Date.parse(manifest.expiresAt);
   });
+
+  let modelResLabel = $derived(
+    `${(manifest?.source.resolutionDeg ?? 0.25).toFixed(2)}°`,
+  );
 
   let validTimeLabel = $derived.by(() => {
     if (!manifest) return "—";
@@ -513,15 +552,140 @@
     redrawCanvas();
   }
 
+  const dataBase =
+    (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "./data";
+
+  async function fetchRegionManifest(regionSlug: RegionSlug): Promise<WeatherManifest> {
+    let res = await fetch(`${dataBase}/${regionSlug}/manifest.json`, { cache: "no-cache" });
+    if (!res.ok && regionSlug === "nz") {
+      res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
+    }
+    if (!res.ok) {
+      throw new Error(
+        `Could not load ${regionSlug.toUpperCase()} forecast manifest (HTTP ${res.status}).`,
+      );
+    }
+    return (await res.json()) as WeatherManifest;
+  }
+
+  function frameUrlForRegion(regionSlug: RegionSlug, relPath: string): string {
+    return regionSlug === "nz" ? `${dataBase}/${relPath}` : `${dataBase}/${regionSlug}/${relPath}`;
+  }
+
+  async function switchRegion(nextRegion: RegionSlug, keepCurrentPin = false) {
+    if (playing) stopPlay();
+    activeRegion = nextRegion;
+    errorMsg = null;
+    if (!keepCurrentPin) {
+      pin = DEFAULT_REGION_PINS[nextRegion];
+    }
+    viewport = null;
+    loadedHours = [];
+    timelineSamples = [];
+    pinSample = null;
+    isolines = null;
+    rainBands = null;
+    windBarbs = null;
+    centers = [];
+    try {
+      const m = await fetchRegionManifest(nextRegion);
+      manifest = m;
+      if (m.frames.length > 0) {
+        const lastH = m.frames[m.frames.length - 1]!.hour;
+        hourFloat = getNowHourFloat({
+          issuedAtMs: Date.parse(m.issuedAt),
+          minHour: m.frames[0]!.hour,
+          maxHour: Math.min(48, lastH),
+          totalMaxHour: lastH,
+        });
+      }
+      worker?.postMessage({ type: "init", manifest: m } satisfies WorkerRequest);
+      redrawCanvas();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   function handleAddressSelect(addr: ResolvedAddress) {
     if (typeof addr.lat !== "number" || typeof addr.lon !== "number") return;
+    locationError = null;
     pin = {
       lon: addr.lon,
       lat: addr.lat,
       label: addr.fullAddress.split(",")[0] ?? addr.fullAddress,
     };
+    const detected = detectRegionForCoordinate(addr.lon, addr.lat);
+    if (detected && detected.slug !== activeRegion) {
+      void switchRegion(detected.slug, true);
+      return;
+    }
     requestCompute();
     requestTimelineSample();
+  }
+
+  function handleMyLocation() {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      locationError = "Geolocation is not supported in this browser.";
+      return;
+    }
+    locating = true;
+    locationError = null;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void (async () => {
+          try {
+            const { latitude: lat, longitude: lon } = pos.coords;
+            const detected = detectRegionForCoordinate(lon, lat);
+            if (!detected) {
+              locationError = `Location (${lat.toFixed(2)}, ${lon.toFixed(2)}) is outside NZ / Australia coverage.`;
+              return;
+            }
+            let label = `${Math.abs(lat).toFixed(2)}°S, ${(lon < 0 ? 360 + lon : lon).toFixed(2)}°E`;
+            try {
+              const rev = await fetch(
+                `https://cosm.kiwi/nz-address/api/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+              );
+              if (rev.ok) {
+                const j = (await rev.json()) as {
+                  fullAddress?: string;
+                  suburb?: string;
+                  townCity?: string;
+                  address?: { fullAddress?: string; suburb?: string; townCity?: string };
+                };
+                const addr = j.address ?? j;
+                label =
+                  addr.suburb ||
+                  addr.townCity ||
+                  (addr.fullAddress ? addr.fullAddress.split(",")[0] : label) ||
+                  label;
+              }
+            } catch {
+              // Fall back cleanly to formatted coordinates
+            }
+            pin = { lon, lat, label };
+            if (detected.slug !== activeRegion) {
+              await switchRegion(detected.slug, true);
+            } else {
+              requestCompute();
+              requestTimelineSample();
+            }
+          } finally {
+            locating = false;
+          }
+        })();
+      },
+      (err) => {
+        locating = false;
+        locationError = err.message || "Could not determine your location.";
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  }
+
+  function handleViewOnMap(targetHour: number) {
+    viewMode = "map";
+    if (playing) stopPlay();
+    hourFloat = targetHour;
   }
 
   function tickPlay(ts: number) {
@@ -571,7 +735,9 @@
 
   $effect(() => {
     void showPlaces;
-    redrawCanvas();
+    if (viewMode === "map") {
+      requestAnimationFrame(() => redrawCanvas());
+    }
   });
 
   $effect(() => {
@@ -585,6 +751,8 @@
           showPlaces,
           showTelemetry,
           windStride,
+          viewMode,
+          region: activeRegion,
         }),
       );
     } catch {
@@ -657,15 +825,20 @@
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
     try {
-      const dataBase = (import.meta.env.VITE_DATA_BASE_URL as string | undefined)?.replace(/\/+$/, "") || "./data";
-      const res = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
-      if (!res.ok) {
-        throw new Error(
-          `Could not load ${dataBase}/manifest.json (HTTP ${res.status}). Run "bun run pack:run" first.`,
-        );
+      let m: WeatherManifest;
+      try {
+        m = await fetchRegionManifest(activeRegion);
+      } catch (primaryErr) {
+        if (activeRegion !== "nz") {
+          activeRegion = "nz";
+          pin = DEFAULT_REGION_PINS.nz;
+          m = await fetchRegionManifest("nz");
+        } else {
+          throw primaryErr;
+        }
       }
-      const m = (await res.json()) as WeatherManifest;
       manifest = m;
+      redrawCanvas();
       if (m.frames.length > 0) {
         const lastH = m.frames[m.frames.length - 1]!.hour;
         hourFloat = getNowHourFloat({
@@ -676,7 +849,7 @@
         });
       }
 
-      const streamFramesForManifest = async (targetManifest: WeatherManifest) => {
+      const streamFramesForManifest = async (targetManifest: WeatherManifest, regionSlug: RegionSlug) => {
         const wave1 = targetManifest.frames.filter((f) => f.hour <= 48);
         const wave2 = targetManifest.frames.filter((f) => f.hour > 48);
 
@@ -687,9 +860,11 @@
           let idx = 0;
           const runWorker = async () => {
             while (idx < list.length) {
-              if (manifest?.runId !== targetManifest.runId) return;
+              if (manifest?.runId !== targetManifest.runId || manifest?.region !== targetManifest.region) {
+                return;
+              }
               const f = list[idx++]!;
-              const r = await fetch(`${dataBase}/${f.path}`);
+              const r = await fetch(frameUrlForRegion(regionSlug, f.path));
               if (!r.ok) continue;
               const buf = await r.arrayBuffer();
               worker?.postMessage(
@@ -718,7 +893,7 @@
         if (msg.type === "ready") {
           spatialVersion = msg.spatialCoreVersion;
           if (manifest) {
-            void streamFramesForManifest(manifest);
+            void streamFramesForManifest(manifest, activeRegion);
           }
         } else if (msg.type === "frameLoaded") {
           loadedHours = [...loadedHours, msg.hour].sort((a, b) => a - b);
@@ -759,9 +934,7 @@
         if (document.hidden || !manifest || !worker) return;
         void (async () => {
           try {
-            const r = await fetch(`${dataBase}/manifest.json`, { cache: "no-cache" });
-            if (!r.ok) return;
-            const nextM = (await r.json()) as WeatherManifest;
+            const nextM = await fetchRegionManifest(activeRegion);
             if (
               nextM.runId !== manifest?.runId ||
               nextM.frames.length > (manifest?.frames.length ?? 0)
@@ -797,44 +970,96 @@
   <header class="topbar">
     <div class="brand">
       <strong>NZ Weather</strong>
+      <div class="seg-group" role="tablist" aria-label="View mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === "forecast"}
+          class="seg-btn"
+          class:active={viewMode === "forecast"}
+          onclick={() => (viewMode = "forecast")}
+        >
+          Forecast
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === "map"}
+          class="seg-btn"
+          class:active={viewMode === "map"}
+          onclick={() => (viewMode = "map")}
+        >
+          Map
+        </button>
+      </div>
+      <div class="seg-group region-group" role="group" aria-label="Region">
+        {#each REGION_LABELS as reg}
+          <button
+            type="button"
+            class="seg-btn"
+            class:active={activeRegion === reg.slug}
+            onclick={() => void switchRegion(reg.slug)}
+          >
+            {reg.label}
+          </button>
+        {/each}
+      </div>
       {#if manifest}
         <span class="pill model-pill">{manifest.source.model} · {manifest.runId}</span>
         <span class="pill" class:stale={isStale}>
           {isStale ? "Stale (>12h)" : "Fresh"}
         </span>
       {/if}
-      <button
-        type="button"
-        class="layers-toggle"
-        class:active={layersOpen}
-        onclick={() => (layersOpen = !layersOpen)}
-        aria-expanded={layersOpen}
-      >
-        Layers
-      </button>
+      {#if viewMode === "map"}
+        <button
+          type="button"
+          class="layers-toggle"
+          class:active={layersOpen}
+          onclick={() => (layersOpen = !layersOpen)}
+          aria-expanded={layersOpen}
+        >
+          Layers
+        </button>
+      {/if}
     </div>
 
-    <TimeJump
-      {validTimeLabel}
-      {hourFloat}
-      window={forecastWindow}
-      bind:open={timeJumpOpen}
-      onJump={handleTimeJump}
-    />
+    {#if viewMode === "map"}
+      <TimeJump
+        {validTimeLabel}
+        {hourFloat}
+        window={forecastWindow}
+        bind:open={timeJumpOpen}
+        onJump={handleTimeJump}
+      />
 
-    <div class="controls" class:open={layersOpen}>
-      <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
-      <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
-      <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
-      <label><input type="checkbox" bind:checked={showPlaces} /> Places</label>
-      <label class="stride">
-        Stride
-        <input type="range" min="3" max="8" step="1" bind:value={windStride} />
-      </label>
-      <label><input type="checkbox" bind:checked={showTelemetry} /> Perf</label>
-    </div>
+      <div class="controls" class:open={layersOpen}>
+        <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
+        <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
+        <label><input type="checkbox" bind:checked={showWind} /> Barbs</label>
+        <label><input type="checkbox" bind:checked={showPlaces} /> Places</label>
+        <label class="stride">
+          Stride
+          <input type="range" min="3" max="8" step="1" bind:value={windStride} />
+        </label>
+        <label><input type="checkbox" bind:checked={showTelemetry} /> Perf</label>
+      </div>
+    {/if}
   </header>
 
+  {#if viewMode === "forecast"}
+    <ForecastView
+      pinLabel={pin?.label ?? DEFAULT_REGION_PINS[activeRegion].label}
+      {pinSample}
+      samples={timelineSamples}
+      issuedAtMs={manifest ? Date.parse(manifest.issuedAt) : Date.now()}
+      region={activeRegion}
+      {locating}
+      {locationError}
+      onSelectAddress={handleAddressSelect}
+      onMyLocation={handleMyLocation}
+      onViewOnMap={handleViewOnMap}
+    />
+  {:else}
   <main class="stage">
     {#if errorMsg}
       <div class="error-banner">{errorMsg}</div>
@@ -875,7 +1100,7 @@
         {:else if pin && pinSample}
           <span class="loc-pill-name">{pin.label}</span>
           <span class="loc-pill-vals">
-            {pinSample.prmslHpa.toFixed(0)} hPa ·
+            {#if Number.isFinite(pinSample.tmp2mC)}{Math.round(pinSample.tmp2mC)}°C · {/if}{pinSample.prmslHpa.toFixed(0)} hPa ·
             {#if pinWind}{pinWind.speedKnots.toFixed(0)}kt {compassDir(pinWind.fromDeg)}{:else}—{/if} ·
             {pinSample.rain6HrMm.toFixed(1)}mm
           </span>
@@ -888,18 +1113,38 @@
       </button>
 
       {#if pinPanelOpen}
-        <div class="address-box">
-          <AddressComplete
-            country="nz"
-            mode="local"
-            placeholder="Pin any NZ address…"
-            onSelect={handleAddressSelect}
-          />
+        <div class="address-row">
+          <div class="address-box">
+            <AddressComplete
+              country="anz"
+              mode="edge"
+              placeholder="Pin any NZ or AU address…"
+              onSelect={handleAddressSelect}
+            />
+          </div>
+          <button
+            type="button"
+            class="pin-locate-btn"
+            onclick={handleMyLocation}
+            disabled={locating}
+            title="Use my current location"
+            aria-label="Use my current location"
+          >
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="10" cy="10" r="4" />
+              <path d="M10 2v3M10 15v3M2 10h3M15 10h3" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
 
         {#if pin && pinSample}
           <div class="readout">
-            <div class="readout-title">{pin.label}</div>
+            <div class="readout-title">
+              <span>{pin.label}</span>
+              {#if Number.isFinite(pinSample.tmp2mC)}
+                <span class="readout-temp">{pinSample.tmp2mC.toFixed(1)}°C{#if Number.isFinite(pinSample.tcdcPct)} · {Math.round(pinSample.tcdcPct)}% cloud{/if}</span>
+              {/if}
+            </div>
             <div class="readout-grid">
               <div>
                 <span class="k">MSLP</span>
@@ -921,8 +1166,8 @@
               </div>
             </div>
             <div class="disclaimer">
-              Interpolated 0.25° GFS model grid (~21×28 km at 41°S) — not terrain-adjusted or station observations.
-              Addresses: LINZ Data Service (CC BY 4.0).
+              Interpolated {modelResLabel} GFS model grid — not terrain-adjusted or station observations.
+              Addresses: LINZ (CC BY 4.0) &amp; G-NAF.
             </div>
           </div>
         {/if}
@@ -951,8 +1196,10 @@
       </div>
     {/if}
   </main>
+  {/if}
 
   <footer class="bottom-chrome">
+    {#if viewMode === "map"}
     <div class="scrubber-bar">
       <button
         class="play-btn"
@@ -1034,17 +1281,18 @@
       {/if}
       <span class="hour-badge">{nzScrubberDayBadge}</span>
     </div>
+    {/if}
 
     <div class="legal-bar">
       <span>
         © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT)
       </span>
       <span class="sep desktop-only">·</span>
-      <span class="desktop-only">Weather: NOAA/NCEP GFS 0.25° (Public Domain) — model grid estimate, not official warnings</span>
+      <span class="desktop-only">Weather: NOAA/NCEP GFS {modelResLabel} (Public Domain) — model grid estimate, not official warnings</span>
       <span class="sep desktop-only">·</span>
-      <span class="desktop-only">Addresses: LINZ Data Service (CC BY 4.0)</span>
+      <span class="desktop-only">Addresses: LINZ (CC BY 4.0) &amp; G-NAF</span>
       <span class="sep mobile-only">·</span>
-      <span class="mobile-only">GFS 0.25° model</span>
+      <span class="mobile-only">GFS {modelResLabel} model</span>
       <button class="legal-btn" onclick={() => (aboutOpen = true)}>Disclaimer & Licenses</button>
     </div>
   </footer>
@@ -1669,6 +1917,80 @@
     background: #1d4ed8;
     border-color: #3b82f6;
     color: #ffffff;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    background: transparent;
+    color: #94a3b8;
+    border: none;
+    border-radius: 4px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: #e2e8f0;
+  }
+
+  .seg-btn.active {
+    background: #2563eb;
+    color: #ffffff;
+  }
+
+  .address-row {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .address-row .address-box {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .pin-locate-btn {
+    width: 36px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.9);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .pin-locate-btn:hover:not(:disabled) {
+    background: #1e293b;
+    border-color: #60a5fa;
+  }
+
+  .readout-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .readout-temp {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: #facc15;
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   .loc-pill-name {

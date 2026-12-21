@@ -138,6 +138,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === "loadFrame") {
       if (!manifest) throw new Error("Worker not initialized with manifest");
       const decoded = decodeCWX1(msg.buffer, manifest.variables);
+      // Ignore stale/in-flight frames from a previous region or mismatched grid spec
+      if (
+        decoded.header.width !== manifest.grid.width ||
+        decoded.header.height !== manifest.grid.height
+      ) {
+        return;
+      }
       store.insertFrame(msg.hour, decoded);
       post({ type: "frameLoaded", hour: msg.hour });
       return;
@@ -154,9 +161,16 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const rain3HrMm = sampleGridBilinear(f.apcp, width, height, lonMin, latMin, dx, dy, lon, lat);
         const u = sampleGridBilinear(f.u10, width, height, lonMin, latMin, dx, dy, lon, lat);
         const v = sampleGridBilinear(f.v10, width, height, lonMin, latMin, dx, dy, lon, lat);
-        const windKnots =
-          Number.isFinite(u) && Number.isFinite(v) ? windFromUV(u, v).speedKnots : Number.NaN;
-        samples.push({ hour: h, rain3HrMm, windKnots });
+        const windVec = Number.isFinite(u) && Number.isFinite(v) ? windFromUV(u, v) : null;
+        const windKnots = windVec ? windVec.speedKnots : Number.NaN;
+        const windFromDeg = windVec ? windVec.fromDeg : Number.NaN;
+        const tmp2mC = f.tmp2m
+          ? sampleGridBilinear(f.tmp2m, width, height, lonMin, latMin, dx, dy, lon, lat)
+          : Number.NaN;
+        const tcdcPct = f.tcdc
+          ? sampleGridBilinear(f.tcdc, width, height, lonMin, latMin, dx, dy, lon, lat)
+          : Number.NaN;
+        samples.push({ hour: h, rain3HrMm, windKnots, windFromDeg, tmp2mC, tcdcPct });
       }
       post({ type: "timelineSampled", samples });
       return;
@@ -300,11 +314,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       let pinSample: PinSample | null = null;
       if (msg.pin && u10 && v10) {
         const { lon, lat } = msg.pin;
+        let tmp2mC = Number.NaN;
+        if (frameA.tmp2m && frameB.tmp2m) {
+          const tA = sampleGridBilinear(frameA.tmp2m, width, height, lonMin, latMin, dx, dy, lon, lat);
+          const tB = sampleGridBilinear(frameB.tmp2m, width, height, lonMin, latMin, dx, dy, lon, lat);
+          tmp2mC = needLerp ? tA + (tB - tA) * bracket.t : bracket.t >= 1 - 1e-4 ? tB : tA;
+        }
+        let tcdcPct = Number.NaN;
+        if (frameA.tcdc && frameB.tcdc) {
+          const cA = sampleGridBilinear(frameA.tcdc, width, height, lonMin, latMin, dx, dy, lon, lat);
+          const cB = sampleGridBilinear(frameB.tcdc, width, height, lonMin, latMin, dx, dy, lon, lat);
+          tcdcPct = needLerp ? cA + (cB - cA) * bracket.t : bracket.t >= 1 - 1e-4 ? cB : cA;
+        }
         pinSample = {
           prmslHpa: sampleGridBilinear(prmsl, width, height, lonMin, latMin, dx, dy, lon, lat),
           u10Ms: sampleGridBilinear(u10, width, height, lonMin, latMin, dx, dy, lon, lat),
           v10Ms: sampleGridBilinear(v10, width, height, lonMin, latMin, dx, dy, lon, lat),
           rain6HrMm: sampleGridBilinear(rain6, width, height, lonMin, latMin, dx, dy, lon, lat),
+          tmp2mC,
+          tcdcPct,
         };
       }
 

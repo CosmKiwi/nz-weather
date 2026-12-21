@@ -1,10 +1,43 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{BufReader, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process;
 
 use grib::{Grib2SubmessageDecoder, GridDefinitionTemplateValues};
 use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CropSpec {
+    lon_min: f64,
+    lat_min: f64,
+    width: usize,
+    height: usize,
+    step: usize,
+}
+
+impl CropSpec {
+    fn nz() -> Self {
+        Self {
+            lon_min: 150.0,
+            lat_min: -52.0,
+            width: 161,
+            height: 97,
+            step: 1,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BatchTemporal {
+    stat_time_range_length: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct BatchMeta {
+    prod_template: u16,
+    repr_template: u16,
+    temporal: BatchTemporal,
+}
 
 #[derive(Serialize)]
 struct TemporalDiag {
@@ -74,30 +107,43 @@ fn compute_stats(vals: &[f32]) -> Stats {
 }
 
 /// Crop global 0.25deg GFS grid (ni=1440, nj=721, lat 90..-90 N->S, lon 0..359.75 E)
-/// to NZ/Tasman: lon 150.0..190.0 (161 cols), lat -52.0..-28.0 (97 rows), flipped to south-to-north.
-fn crop_nz_0p25(values: &[f32], ni: usize, nj: usize) -> Option<Vec<f32>> {
-    if ni != 1440 || nj != 721 || values.len() != ni * nj {
+/// to an arbitrary region bbox `[lon_min, lat_min]` with `(width, height)` cells at 0.25deg,
+/// flipped from north-to-south into south-to-north row order with antimeridian wrap.
+fn crop_grid_0p25(values: &[f32], ni: usize, nj: usize, spec: CropSpec) -> Option<Vec<f32>> {
+    if ni != 1440
+        || nj != 721
+        || values.len() != ni * nj
+        || spec.width == 0
+        || spec.height == 0
+        || spec.step == 0
+    {
         return None;
     }
-    let width = 161usize; // 150.0 .. 190.0 at 0.25deg
-    let height = 97usize; // -52.0 .. -28.0 at 0.25deg
-    let mut out = vec![f32::NAN; width * height];
+    let col_start = (spec.lon_min.rem_euclid(360.0) * 4.0).round() as usize;
+    let row_south = ((90.0 - spec.lat_min) * 4.0).round() as isize;
+    let max_row_span = ((spec.height - 1) * spec.step) as isize;
+    if row_south < 0 || (row_south as usize) >= nj || row_south < max_row_span {
+        return None;
+    }
+    let row_south_u = row_south as usize;
+    let mut out = vec![f32::NAN; spec.width * spec.height];
 
-    // Global row r_src corresponds to lat = 90.0 - r_src * 0.25
-    // Target row r_dst (0..97, south-to-north) corresponds to lat = -52.0 + r_dst * 0.25
-    // => r_src = round((90.0 - lat) / 0.25) = 568 - r_dst
-    // Target col c_dst (0..161) corresponds to lon = 150.0 + c_dst * 0.25
-    // => c_src = (600 + c_dst) % 1440
-    for r_dst in 0..height {
-        let r_src = 568 - r_dst;
+    for r_dst in 0..spec.height {
+        let r_src = row_south_u - r_dst * spec.step;
         let src_row_off = r_src * ni;
-        let dst_row_off = r_dst * width;
-        for c_dst in 0..width {
-            let c_src = (600 + c_dst) % ni;
+        let dst_row_off = r_dst * spec.width;
+        for c_dst in 0..spec.width {
+            let c_src = (col_start + c_dst * spec.step) % ni;
             out[dst_row_off + c_dst] = values[src_row_off + c_src];
         }
     }
     Some(out)
+}
+
+/// Convenience wrapper for the default NZ/Tasman 0.25deg region.
+#[cfg(test)]
+fn crop_nz_0p25(values: &[f32], ni: usize, nj: usize) -> Option<Vec<f32>> {
+    crop_grid_0p25(values, ni, nj, CropSpec::nz())
 }
 
 /// Validates that a GRIB2 submessage matches the expected NOAA GFS 0.25° global
@@ -191,7 +237,11 @@ fn parse_template_4_8_payload(sec4_payload: &[u8]) -> (
     )
 }
 
-fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+fn inspect_file(
+    path: &str,
+    crop_out: Option<&str>,
+    spec: CropSpec,
+) -> Result<(), Box<dyn std::error::Error>> {
     let f = File::open(path)?;
     let reader = BufReader::new(f);
     let grib2 = grib::from_reader(reader)?;
@@ -243,12 +293,11 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
         let values: Vec<f32> = decoder.dispatch()?.collect();
         let global_stats = compute_stats(&values);
 
-        let nz_crop = crop_nz_0p25(&values, grid_shape.0, grid_shape.1);
-        let (nz_crop_stats, wellington_value, auckland_value) = if let Some(ref cropped) = nz_crop {
-            // Wellington: lat -41.25 -> row = (-41.25 - -52.0)/0.25 = 43; lon 174.75 -> col = (174.75 - 150.0)/0.25 = 99
-            let wgtn = cropped[43 * 161 + 99];
-            // Auckland: lat -36.75 -> row = (-36.75 - -52.0)/0.25 = 61; lon 174.75 -> col = 99
-            let akl = cropped[61 * 161 + 99];
+        let cropped_grid = crop_grid_0p25(&values, grid_shape.0, grid_shape.1, spec);
+        let (nz_crop_stats, wellington_value, auckland_value) = if let Some(ref cropped) = cropped_grid {
+            let is_nz = spec == CropSpec::nz();
+            let wgtn = if is_nz { cropped[43 * 161 + 99] } else { f32::NAN };
+            let akl = if is_nz { cropped[61 * 161 + 99] } else { f32::NAN };
             if let Some(out_path) = crop_out {
                 if !wrote_crop {
                     let mut out_file = fs::File::create(out_path)?;
@@ -304,21 +353,181 @@ fn inspect_file(path: &str, crop_out: Option<&str>) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+fn decode_and_crop_bytes(
+    grib_bytes: &[u8],
+    spec: CropSpec,
+) -> Result<(BatchMeta, Vec<f32>), Box<dyn std::error::Error>> {
+    let grib2 = grib::from_bytes(grib_bytes)?;
+    let (_msg_idx, submsg) = grib2
+        .iter()
+        .next()
+        .ok_or("GRIB2 buffer contains no submessages")?;
+
+    validate_gfs_0p25_grid(submsg.grid_def())?;
+    let prod_def = submsg.prod_def();
+    let prod_template = prod_def.prod_tmpl_num();
+    let repr_template = submsg.repr_def().repr_tmpl_num();
+    let grid_shape = submsg.grid_shape()?;
+
+    let stat_time_range_length = if prod_template == 8 {
+        let sec4_payload: Vec<u8> = prod_def.iter().copied().collect();
+        parse_template_4_8_payload(&sec4_payload).9
+    } else {
+        None
+    };
+
+    let decoder = Grib2SubmessageDecoder::from(submsg)?;
+    let values: Vec<f32> = decoder.dispatch()?.collect();
+    let cropped = crop_grid_0p25(&values, grid_shape.0, grid_shape.1, spec)
+        .ok_or_else(|| format!("Failed to crop grid {:?} to {:?}", grid_shape, spec))?;
+
+    Ok((
+        BatchMeta {
+            prod_template,
+            repr_template,
+            temporal: BatchTemporal {
+                stat_time_range_length,
+            },
+        },
+        cropped,
+    ))
+}
+
+/// Long-lived stdin/stdout binary batch mode:
+/// Request:  [u32_le grib_len][grib_bytes]  (grib_len == 0 or EOF exits cleanly)
+/// Response: [u8 status (0=ok, 1=err)]
+///           if 0: [u32_le meta_json_len][meta_json][u32_le f32_bytes_len][f32_le_bytes]
+///           if 1: [u32_le err_len][err_utf8]
+fn run_batch(spec: CropSpec) -> Result<(), Box<dyn std::error::Error>> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = BufWriter::new(stdout.lock());
+
+    let mut len_buf = [0u8; 4];
+    let mut grib_buf: Vec<u8> = Vec::new();
+    let mut f32_bytes: Vec<u8> = Vec::with_capacity(spec.width * spec.height * 4);
+
+    loop {
+        match reader.read_exact(&mut len_buf) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(Box::new(e)),
+        }
+        let grib_len = u32::from_le_bytes(len_buf) as usize;
+        if grib_len == 0 {
+            break;
+        }
+        grib_buf.resize(grib_len, 0);
+        reader.read_exact(&mut grib_buf)?;
+
+        match decode_and_crop_bytes(&grib_buf, spec) {
+            Ok((meta, cropped)) => {
+                let meta_json = serde_json::to_vec(&meta)?;
+                f32_bytes.clear();
+                f32_bytes.reserve(cropped.len() * 4);
+                for &v in &cropped {
+                    f32_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                writer.write_all(&[0u8])?;
+                writer.write_all(&(meta_json.len() as u32).to_le_bytes())?;
+                writer.write_all(&meta_json)?;
+                writer.write_all(&(f32_bytes.len() as u32).to_le_bytes())?;
+                writer.write_all(&f32_bytes)?;
+            }
+            Err(err) => {
+                let msg = err.to_string().into_bytes();
+                writer.write_all(&[1u8])?;
+                writer.write_all(&(msg.len() as u32).to_le_bytes())?;
+                writer.write_all(&msg)?;
+            }
+        }
+        writer.flush()?;
+    }
+
+    Ok(())
+}
+
+fn parse_crop_flags(args: &[String]) -> Result<CropSpec, String> {
+    let mut spec = CropSpec::nz();
+    let mut i = 0;
+    while i < args.len() {
+        let key = args[i].as_str();
+        let next = args
+            .get(i + 1)
+            .ok_or_else(|| format!("Missing value for flag {key}"))?;
+        match key {
+            "--lon-min" => {
+                spec.lon_min = next
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --lon-min: {next}"))?;
+            }
+            "--lat-min" => {
+                spec.lat_min = next
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --lat-min: {next}"))?;
+            }
+            "--width" => {
+                spec.width = next
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --width: {next}"))?;
+            }
+            "--height" => {
+                spec.height = next
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --height: {next}"))?;
+            }
+            "--step" => {
+                spec.step = next
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --step: {next}"))?;
+                if spec.step == 0 {
+                    return Err("--step must be >= 1".to_string());
+                }
+            }
+            other => return Err(format!("Unknown flag: {other}")),
+        }
+        i += 2;
+    }
+    Ok(spec)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("Usage:\n  grib2-crop inspect <file.grib2>\n  grib2-crop crop <file.grib2> <out.f32>");
+    if args.len() < 2 {
+        eprintln!(
+            "Usage:\n  grib2-crop inspect <file.grib2>\n  grib2-crop crop <file.grib2> <out.f32> [--lon-min N --lat-min N --width N --height N]\n  grib2-crop batch [--lon-min N --lat-min N --width N --height N]"
+        );
         process::exit(2);
     }
     let res = match args[1].as_str() {
-        "inspect" => inspect_file(&args[2], None),
-        "crop" => {
-            if args.len() < 4 {
-                eprintln!("Usage: grib2-crop crop <file.grib2> <out.f32>");
+        "inspect" => {
+            if args.len() < 3 {
+                eprintln!("Usage: grib2-crop inspect <file.grib2>");
                 process::exit(2);
             }
-            inspect_file(&args[2], Some(&args[3]))
+            inspect_file(&args[2], None, CropSpec::nz())
         }
+        "crop" => {
+            if args.len() < 4 {
+                eprintln!("Usage: grib2-crop crop <file.grib2> <out.f32> [--lon-min N --lat-min N --width N --height N]");
+                process::exit(2);
+            }
+            match parse_crop_flags(&args[4..]) {
+                Ok(spec) => inspect_file(&args[2], Some(&args[3]), spec),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    process::exit(2);
+                }
+            }
+        }
+        "batch" => match parse_crop_flags(&args[2..]) {
+            Ok(spec) => run_batch(spec),
+            Err(e) => {
+                eprintln!("Error: {e}");
+                process::exit(2);
+            }
+        },
         other => {
             eprintln!("Unknown command: {other}");
             process::exit(2);
@@ -406,5 +615,53 @@ mod tests {
 
         // Short payload returns all None safely
         assert_eq!(parse_template_4_8_payload(&[0u8; 10]).9, None);
+    }
+
+    #[test]
+    fn crop_grid_0p25_supports_au_east_and_au_west_regions() {
+        let ni = 1440usize;
+        let nj = 721usize;
+        let mut global = vec![0.0f32; ni * nj];
+        for r in 0..nj {
+            for c in 0..ni {
+                global[r * ni + c] = (r * 10000 + c) as f32;
+            }
+        }
+
+        // AU_EAST: 132..160E, -46..-18S (113x113)
+        let au_east = parse_crop_flags(&[
+            "--lon-min".into(), "132".into(),
+            "--lat-min".into(), "-46".into(),
+            "--width".into(), "113".into(),
+            "--height".into(), "113".into(),
+        ])
+        .expect("valid AU_EAST flags");
+        let cropped_east = crop_grid_0p25(&global, ni, nj, au_east).expect("AU_EAST crop");
+        assert_eq!(cropped_east.len(), 113 * 113);
+        // Sydney (-33.75, 151.25) -> r_dst = (-33.75 - -46) * 4 = 49 (r_src = 544 - 49 = 495), c_dst = (151.25 - 132) * 4 = 77 (c_src = 528 + 77 = 605)
+        assert_eq!(cropped_east[49 * 113 + 77], (495 * 10000 + 605) as f32);
+
+        // AU_WEST: 110..138E, -38..-10S (113x113)
+        let au_west = CropSpec { lon_min: 110.0, lat_min: -38.0, width: 113, height: 113, step: 1 };
+        let cropped_west = crop_grid_0p25(&global, ni, nj, au_west).expect("AU_WEST crop");
+        assert_eq!(cropped_west.len(), 113 * 113);
+        // Perth (-32.00, 115.75) -> r_dst = (-32 - -38) * 4 = 24 (r_src = 512 - 24 = 488), c_dst = (115.75 - 110) * 4 = 23 (c_src = 440 + 23 = 463)
+        assert_eq!(cropped_west[24 * 113 + 23], (488 * 10000 + 463) as f32);
+
+        // OCEANIA: 110..205E, -52..-6S at 0.50deg (191x93, step=2)
+        let oceania = parse_crop_flags(&[
+            "--lon-min".into(), "110".into(),
+            "--lat-min".into(), "-52".into(),
+            "--width".into(), "191".into(),
+            "--height".into(), "93".into(),
+            "--step".into(), "2".into(),
+        ])
+        .expect("valid OCEANIA flags");
+        let cropped_oc = crop_grid_0p25(&global, ni, nj, oceania).expect("OCEANIA crop");
+        assert_eq!(cropped_oc.len(), 191 * 93);
+        // Bottom-left (-52, 110) -> r_src = 568, c_src = 440
+        assert_eq!(cropped_oc[0], (568 * 10000 + 440) as f32);
+        // Top-right (-6, 205) -> r_src = 568 - 92*2 = 384, c_src = 440 + 190*2 = 820
+        assert_eq!(cropped_oc[92 * 191 + 190], (384 * 10000 + 820) as f32);
     }
 }

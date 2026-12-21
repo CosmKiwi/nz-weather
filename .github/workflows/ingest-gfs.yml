@@ -34,12 +34,12 @@ jobs:
           workspaces: packages/packer/crates/grib2-crop
 
       - name: Install workspace dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile && bun run build:core
 
       - name: Build pure-Rust grib2-crop helper
         run: bun run build:grib2-crop
 
-      - name: Pack 10-day NZ/Tasman GFS run and publish atomically to R2
+      - name: Pack 10-day Oceania, AU, NZ & SW Pacific GFS runs and publish atomically to R2
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -48,4 +48,7 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           MAX_HOUR="${{ github.event.inputs.max_hour || '240' }}"
-          bun run pack:run --max-hour "$MAX_HOUR" --concurrency 8 --bundle --publish-r2
+          for REGION in nz au-east au-west sw-pacific oceania; do
+            echo "=== Packing & publishing region: $REGION ==="
+            bun run pack:run --region "$REGION" --max-hour "$MAX_HOUR" --concurrency 8 --bundle --publish-r2
+          done

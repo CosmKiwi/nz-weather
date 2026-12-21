@@ -11,6 +11,10 @@ export interface PinSample {
   readonly u10Ms: number;
   readonly v10Ms: number;
   readonly rain6HrMm: number;
+  /** 2-m air temperature in °C (`NaN` on 4-plane v0.1 frames). */
+  readonly tmp2mC: number;
+  /** Total cloud cover 0–100% (`NaN` on 4-plane v0.1 frames). */
+  readonly tcdcPct: number;
 }
 
 export interface IsolinePayload {

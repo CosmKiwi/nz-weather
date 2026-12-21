@@ -53,12 +53,18 @@ export interface TargetVarSelection {
   readonly v10: IdxEntry | undefined;
   /** All APCP:surface entries (some forecast hours may carry more than one interval). */
   readonly apcpAll: readonly IdxEntry[];
+  /** 2-m air temperature (`TMP:2 m above ground`, Kelvin). */
+  readonly tmp2m: IdxEntry | undefined;
+  /** Instantaneous total cloud cover (`TCDC:entire atmosphere`, excluding time-averaged `ave`). */
+  readonly tcdc: IdxEntry | undefined;
 }
 
 export function selectWeatherTargets(entries: readonly IdxEntry[]): TargetVarSelection {
   let prmsl: IdxEntry | undefined;
   let u10: IdxEntry | undefined;
   let v10: IdxEntry | undefined;
+  let tmp2m: IdxEntry | undefined;
+  let tcdc: IdxEntry | undefined;
   const apcpAll: IdxEntry[] = [];
 
   for (const e of entries) {
@@ -70,10 +76,18 @@ export function selectWeatherTargets(entries: readonly IdxEntry[]): TargetVarSel
       v10 ??= e;
     } else if (e.variable === "APCP" && e.level === "surface") {
       apcpAll.push(e);
+    } else if (e.variable === "TMP" && e.level === "2 m above ground") {
+      tmp2m ??= e;
+    } else if (
+      e.variable === "TCDC" &&
+      e.level === "entire atmosphere" &&
+      !/\bave\b/i.test(e.forecastInfo)
+    ) {
+      tcdc ??= e;
     }
   }
 
-  return { prmsl, u10, v10, apcpAll };
+  return { prmsl, u10, v10, apcpAll, tmp2m, tcdc };
 }
 
 /**

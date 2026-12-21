@@ -392,6 +392,19 @@ export function drawWindBarbs(
   ctx.restore();
 }
 
+const PACIFIC_COUNTRY_LABELS: readonly { readonly name: string; readonly lon: number; readonly lat: number }[] = [
+  { name: "NEW CALEDONIA", lon: 165.4, lat: -21.2 },
+  { name: "VANUATU", lon: 167.2, lat: -15.6 },
+  { name: "FIJI", lon: 178.1, lat: -17.3 },
+  { name: "TONGA", lon: 185.4, lat: -20.0 },
+  { name: "SAMOA", lon: 187.8, lat: -13.1 },
+  { name: "AMERICAN SAMOA", lon: 190.4, lat: -14.8 },
+  { name: "NIUE", lon: 190.1, lat: -18.5 },
+  { name: "COOK ISLANDS", lon: 200.2, lat: -20.5 },
+  { name: "TUVALU", lon: 179.2, lat: -7.8 },
+  { name: "WALLIS & FUTUNA", lon: 183.8, lat: -13.3 },
+];
+
 /**
  * Renders zoom-tiered Natural Earth place labels above the rainfall wash with
  * a crisp white halo, screen-space collision avoidance, and pin proximity skipping.
@@ -424,6 +437,36 @@ export function drawPlaceLabels(
       }
     }
     return false;
+  }
+
+  // Subtle uppercase country/territory labels for South-West Pacific islands
+  if (proj.latMax > -26 && proj.lonMax > 164) {
+    ctx.font = "700 9.5px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    for (const country of PACIFIC_COUNTRY_LABELS) {
+      if (
+        country.lon < proj.lonMin ||
+        country.lon > proj.lonMax ||
+        country.lat < proj.latMin ||
+        country.lat > proj.latMax
+      ) {
+        continue;
+      }
+      const [cx, cy] = proj.project(country.lon, country.lat);
+      const tw = ctx.measureText(country.name).width;
+      const box = { x1: cx - tw * 0.5 - 3, y1: cy - 6, x2: cx + tw * 0.5 + 3, y2: cy + 6 };
+      if (box.x1 < 2 || box.x2 > proj.widthPx - 2 || box.y1 < 2 || box.y2 > proj.heightPx - 2) {
+        continue;
+      }
+      if (hasCollision(box)) continue;
+      placed.push(box);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(country.name, cx, cy);
+      ctx.fillStyle = "rgba(71, 85, 105, 0.86)";
+      ctx.fillText(country.name, cx, cy);
+    }
+    ctx.textAlign = "left";
   }
 
   for (const place of NZ_TASMAN_PLACES) {
