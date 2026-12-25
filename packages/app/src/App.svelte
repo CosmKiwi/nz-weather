@@ -1140,6 +1140,51 @@
   onMount(() => {
     let disposed = false;
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
+    let lastManifestCheckMs = Date.now();
+    let manifestCheckInFlight = false;
+    const RESUME_CHECK_THROTTLE_MS = 2 * 60 * 1000;
+
+    const checkManifestForUpdates = (reason: string, force = false) => {
+      if (disposed || document.hidden || !manifest || !worker || manifestCheckInFlight) return;
+      const now = Date.now();
+      if (!force && now - lastManifestCheckMs < RESUME_CHECK_THROTTLE_MS) return;
+      lastManifestCheckMs = now;
+      manifestCheckInFlight = true;
+      const targetRegion = activeRegion;
+      void (async () => {
+        try {
+          const nextM = await fetchRegionManifest(targetRegion);
+          if (disposed || targetRegion !== activeRegion) return;
+          if (
+            nextM.runId !== manifest?.runId ||
+            nextM.frames.length > (manifest?.frames.length ?? 0)
+          ) {
+            const { sessionId: nextSid } = beginSession(`manifest.refresh:${reason}`);
+            manifest = nextM;
+            loadedHours = [];
+            if (nextM.frames.length > 0) {
+              const lastH = nextM.frames[nextM.frames.length - 1]!.hour;
+              hourFloat = getNowHourFloat({
+                issuedAtMs: Date.parse(nextM.issuedAt),
+                minHour: Math.max(3, nextM.frames[0]!.hour),
+                maxHour: lastH,
+                totalMaxHour: lastH,
+              });
+            }
+            worker?.postMessage({
+              type: "init",
+              sessionId: nextSid,
+              manifest: nextM,
+              trace: isTraceEnabled(),
+            } satisfies WorkerRequest);
+          }
+        } catch {
+          // Keep current run on transient network errors
+        } finally {
+          manifestCheckInFlight = false;
+        }
+      })();
+    };
 
     const onResize = () => redrawCanvas();
     const onVisibilityChange = () => {
@@ -1148,15 +1193,24 @@
           pausedByVisibility = true;
           stopPlay();
         }
-      } else if (pausedByVisibility) {
-        pausedByVisibility = false;
-        playing = true;
-        lastPlayTs = 0;
-        rafId = requestAnimationFrame(tickPlay);
+      } else {
+        checkManifestForUpdates("visibility.resume", false);
+        if (pausedByVisibility) {
+          pausedByVisibility = false;
+          playing = true;
+          lastPlayTs = 0;
+          rafId = requestAnimationFrame(tickPlay);
+        }
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        checkManifestForUpdates("pageshow.bfcache", true);
       }
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibilityChange);
     // Paint the basemap immediately so the canvas is never blank while frames load
     redrawCanvas();
@@ -1414,29 +1468,7 @@
 
         // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
         refreshTimer = setInterval(() => {
-          if (disposed || document.hidden || !manifest || !worker) return;
-          void (async () => {
-            try {
-              const nextM = await fetchRegionManifest(activeRegion);
-              if (disposed) return;
-              if (
-                nextM.runId !== manifest?.runId ||
-                nextM.frames.length > (manifest?.frames.length ?? 0)
-              ) {
-                const { sessionId: nextSid } = beginSession("manifest.refresh");
-                manifest = nextM;
-                loadedHours = [];
-                worker?.postMessage({
-                  type: "init",
-                  sessionId: nextSid,
-                  manifest: nextM,
-                  trace: isTraceEnabled(),
-                } satisfies WorkerRequest);
-              }
-            } catch {
-              // Keep current run on transient network errors
-            }
-          })();
+          checkManifestForUpdates("interval", true);
         }, MANIFEST_REFRESH_MS);
       } catch (err) {
         if (disposed || signal.aborted || sessionId !== activeSessionId) return;
@@ -1458,6 +1490,7 @@
       if (refreshTimer) clearInterval(refreshTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   });
