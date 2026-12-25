@@ -6,15 +6,18 @@ import {
 import { isTraceEnabled, setTraceEnabled, traceLog } from "../debug/trace.ts";
 import type { PointTimelineSample } from "../time/spells.ts";
 import { FrameStore } from "./rain-cache.ts";
-import type {
-  IsolinePayload,
-  PinSample,
-  PressureCenter,
-  RainBandPayload,
-  WindBarbPayload,
-  WorkerRequest,
-  WorkerResponse,
+import {
+  PLACE_SAMPLE_STRIDE,
+  type IsolinePayload,
+  type PinSample,
+  type PlaceSamplesPayload,
+  type PressureCenter,
+  type RainBandPayload,
+  type WindBarbPayload,
+  type WorkerRequest,
+  type WorkerResponse,
 } from "./protocol.ts";
+import { NZ_TASMAN_PLACES } from "../map/places.ts";
 
 const ISOBAR_LEVELS = new Float32Array(
   Array.from({ length: 27 }, (_, i) => 948 + i * 4), // 948..1052 hPa every 4 hPa
@@ -150,6 +153,7 @@ export function createSpatialWorkerController(
   let wasmReady: Promise<unknown> | null = null;
   let activeSessionId = 0;
   let manifest: WeatherManifest | null = null;
+  let regionPlaceIndices: number[] = [];
   const store = new FrameStore();
   let queue: Promise<void> = Promise.resolve();
 
@@ -202,6 +206,16 @@ export function createSpatialWorkerController(
         activeSessionId = msg.sessionId;
         manifest = msg.manifest;
         store.clear();
+        const { width, height, lonMin, latMin, dx, dy } = manifest.grid;
+        const lonMax = lonMin + (width - 1) * dx;
+        const latMax = latMin + (height - 1) * dy;
+        regionPlaceIndices = [];
+        for (let i = 0; i < NZ_TASMAN_PLACES.length; i++) {
+          const p = NZ_TASMAN_PLACES[i]!;
+          if (p.lon >= lonMin && p.lon <= lonMax && p.lat >= latMin && p.lat <= latMax) {
+            regionPlaceIndices.push(i);
+          }
+        }
         const ver = wasm.spatialCoreVersion();
         if (isTraceEnabled()) {
           traceLog("worker", msg.sessionId, "worker.init.ready", {
@@ -323,8 +337,9 @@ export function createSpatialWorkerController(
           : bracket.t >= 1 - 1e-4
             ? rainB
             : rainA;
+        const needPlaces = msg.showPlaces !== false && regionPlaceIndices.length > 0;
         const u10 =
-          msg.showWind || msg.pin
+          msg.showWind || msg.pin || needPlaces
             ? needLerp
               ? wasm.lerpGridFrames(frameA.u10, frameB.u10, bracket.t)
               : bracket.t >= 1 - 1e-4
@@ -332,7 +347,7 @@ export function createSpatialWorkerController(
                 : frameA.u10
             : null;
         const v10 =
-          msg.showWind || msg.pin
+          msg.showWind || msg.pin || needPlaces
             ? needLerp
               ? wasm.lerpGridFrames(frameA.v10, frameB.v10, bracket.t)
               : bracket.t >= 1 - 1e-4
@@ -466,6 +481,39 @@ export function createSpatialWorkerController(
           };
         }
 
+        let placeSamples: PlaceSamplesPayload | null = null;
+        if (needPlaces && u10 && v10) {
+          const pData = new Float32Array(regionPlaceIndices.length * PLACE_SAMPLE_STRIDE);
+          let off = 0;
+          const hasTmp = Boolean(frameA.tmp2m && frameB.tmp2m);
+          const hasTcdc = Boolean(frameA.tcdc && frameB.tcdc);
+          for (let i = 0; i < regionPlaceIndices.length; i++) {
+            const placeIdx = regionPlaceIndices[i]!;
+            const p = NZ_TASMAN_PLACES[placeIdx]!;
+            let tmp2mC = Number.NaN;
+            if (hasTmp) {
+              const tA = wasm.sampleGridBilinear(frameA.tmp2m!, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+              const tB = wasm.sampleGridBilinear(frameB.tmp2m!, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+              tmp2mC = needLerp ? tA + (tB - tA) * bracket.t : bracket.t >= 1 - 1e-4 ? tB : tA;
+            }
+            let tcdcPct = Number.NaN;
+            if (hasTcdc) {
+              const cA = wasm.sampleGridBilinear(frameA.tcdc!, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+              const cB = wasm.sampleGridBilinear(frameB.tcdc!, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+              tcdcPct = needLerp ? cA + (cB - cA) * bracket.t : bracket.t >= 1 - 1e-4 ? cB : cA;
+            }
+            pData[off++] = placeIdx;
+            pData[off++] = wasm.sampleGridBilinear(prmsl, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+            pData[off++] = wasm.sampleGridBilinear(u10, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+            pData[off++] = wasm.sampleGridBilinear(v10, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+            pData[off++] = wasm.sampleGridBilinear(rain6, width, height, lonMin, latMin, dx, dy, p.lon, p.lat);
+            pData[off++] = tmp2mC;
+            pData[off++] = tcdcPct;
+          }
+          placeSamples = { data: pData, count: regionPlaceIndices.length };
+          transfers.push(pData.buffer);
+        }
+
         const totalWasmMs = performance.now() - tTotal0;
         if (isTraceEnabled()) {
           traceLog("worker", msg.sessionId, "worker.compute.done", {
@@ -485,6 +533,7 @@ export function createSpatialWorkerController(
             windBarbs,
             centers,
             pinSample,
+            placeSamples,
             telemetry: {
               lerpMs,
               isoMs,

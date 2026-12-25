@@ -42,6 +42,23 @@
 
 ---
 
+## `v0.2.4` & `v0.2.5` — Forecast Polish, Single-Row Map & Worker Hardening (Shipped)
+
+- [x] **Interactive 24-Hour Temperature Ribbon & Sunrise/Sunset (`v0.2.4`):** Full `00h → 24h` 5°C meteorological color bar on every card with mouse/touch scrubbing, astronomical sunrise/sunset markers (`computeSunTimes`), directional wind arrows, strong-wind header icons, unified floating map date chip + `Now` icon, top-right Settings cog, `1×/2×/4×` playback speed, snap-on-release scrubbing, and `@cosmkiwi/anz-address-svelte@0.4.4`.
+- [x] **Web Worker Session Isolation, SW Deploy Resilience & `?trace=1` (`v0.2.5`):** Synchronous `onMount`, memoized `wasmReady` with transient-failure retry, serialized `createSpatialWorkerController`, monotonic `sessionId` + `AbortController` + `inFlightCompute`, network-first HTML navigations in `sw.js`, and optional zero-overhead `?trace=1` logging (`WORKER-1`..`WORKER-6` in [ISSUES.md](ISSUES.md)).
+
+---
+
+## `v0.2.6` — Quality-of-Life & Operational Reliability (Next)
+
+- [x] **15-Hour Expiry Window & Visible App Version (`dev`):** Adjusted `expiresAt` to `issuedAt + 15h` to absorb cron jitter, and surfaced `v{APP_VERSION}` in the footer & Disclaimer modal for instant mobile/iPad deploy verification.
+- [ ] **Zero-Jitter Scheduled Ingest (GCP Cloud Run Job + Cloud Scheduler):** Package `grib2-crop` + `packages/packer` into a tiny container on GCP Cloud Run Jobs + Cloud Scheduler (`us-central1`, inside GCP's permanent Always-Free tier) reading NOAA's public GCS mirror over plain HTTPS `206` Range (`storage.googleapis.com/global-forecast-system`, zero GCP SDK; verify `f240` publish lag vs. S3/NOMADS with automatic fallback) for exact on-the-minute 6-hourly publishes. Once live, comment out `schedule:` in `ingest-gfs.yml` (keeping `workflow_dispatch:` as manual backup) so both never double-publish.
+- [ ] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention (safer than age-TTL during multi-day NOAA outages) pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId` and never touching `manifest.json` — keeping R2 permanently compact (~100 MB, well inside the 10 GB free tier).
+- [ ] **Packer Transient Retry & Backoff:** Add 3-attempt exponential backoff on HTTP `206` NOAA range fetches and R2 `PutObject` calls so a single network/5xx blip never aborts a 5-region ingest run.
+- [ ] **One-Tap Error Retry, Deep `/health` & Actions Maintenance:** Add a quick `Retry` button to the app's error chip (no full page reload needed), optional `/health?deep=1` returning `latestRunId` + `stale` for automated uptime/freshness monitoring, and bump GitHub Actions (`actions/checkout`, `actions/setup-node`, `actions/deploy-pages`) to clear Node 20 deprecation warnings.
+
+---
+
 ## `v0.3.x+` — Multi-Model, Low-Latency & Spatial Intelligence
 
 - [ ] **Multi-Model Ingestion (ECMWF Open Data / ICON):** Leverage `grib`'s already-enabled `wasm-default` (`rust-aec` CCSDS + `hayro-jpeg2000`) to ingest ECMWF IFS 0.25° alongside NOAA GFS.

@@ -1,6 +1,7 @@
 import type { GridSpec } from "@cosmkiwi/nz-weather";
 import type {
   IsolinePayload,
+  PlaceSamplesPayload,
   PressureCenter,
   RainBandPayload,
   WindBarbPayload,
@@ -14,6 +15,9 @@ import {
   drawPressureCenters,
   drawRainBands,
   drawWindBarbs,
+  type PinBadgeData,
+  type PlaceLabelMode,
+  type RenderedStation,
 } from "./layers.ts";
 import {
   createDefaultViewport,
@@ -30,6 +34,11 @@ export interface RenderState {
   readonly windBarbs: WindBarbPayload | null;
   readonly centers: readonly PressureCenter[];
   readonly showPlaces: boolean;
+  readonly placeSamples?: PlaceSamplesPayload | null;
+  readonly placeLabelMode?: PlaceLabelMode;
+  readonly validEpochSec?: number | null;
+  readonly hoveredPlaceIdx?: number | null;
+  readonly pinBadge?: PinBadgeData | null;
   readonly pin: { readonly lon: number; readonly lat: number; readonly label?: string } | null;
 }
 
@@ -101,7 +110,7 @@ function getOrBuildBasemapCache(
 export function renderSynopticCanvas(
   canvas: HTMLCanvasElement,
   state: RenderState,
-): { drawMs: number; projection: MapProjection } {
+): { drawMs: number; projection: MapProjection; stations: RenderedStation[] } {
   const t0 = performance.now();
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -133,8 +142,17 @@ export function renderSynopticCanvas(
   }
   // Blit cached crisp coastline stroke above rainfall wash
   ctx.drawImage(cached.coastCanvas, 0, 0, w, h);
+  let stations: RenderedStation[] = [];
   if (state.showPlaces) {
-    drawPlaceLabels(ctx, projection, state.pin);
+    stations = drawPlaceLabels(
+      ctx,
+      projection,
+      state.pin,
+      state.placeSamples ?? null,
+      state.placeLabelMode ?? "codes",
+      state.validEpochSec ?? null,
+      state.hoveredPlaceIdx ?? null,
+    );
   }
   if (state.windBarbs) {
     drawWindBarbs(ctx, projection, state.windBarbs);
@@ -146,8 +164,8 @@ export function renderSynopticCanvas(
     drawPressureCenters(ctx, projection, state.centers);
   }
   if (state.pin) {
-    drawPin(ctx, projection, state.pin.lon, state.pin.lat, state.pin.label);
+    drawPin(ctx, projection, state.pin.lon, state.pin.lat, state.pin.label, state.pinBadge ?? null);
   }
 
-  return { drawMs: performance.now() - t0, projection };
+  return { drawMs: performance.now() - t0, projection, stations };
 }

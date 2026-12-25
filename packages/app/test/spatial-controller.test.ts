@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { encodeCWX1, EXTENDED_VARIABLES, type WeatherManifest } from "@cosmkiwi/nz-weather";
-import type { WorkerResponse } from "../src/worker/protocol.ts";
+import { PLACE_SAMPLE_STRIDE, type WorkerResponse } from "../src/worker/protocol.ts";
+import { NZ_TASMAN_PLACES } from "../src/map/places.ts";
 import {
   createSpatialWorkerController,
   type SpatialWasmRuntime,
@@ -236,5 +237,86 @@ describe("SpatialWorkerController lifecycle & session isolation", () => {
       spatialCoreVersion: "0.2.8-test",
     });
     expect(attempts).toBe(2);
+  });
+
+  test("places.ts has NZ coordinates for Hamilton & Queenstown and valid 3-letter codes", () => {
+    const hamilton = NZ_TASMAN_PLACES.find((p) => p.name === "Hamilton");
+    const queenstown = NZ_TASMAN_PLACES.find((p) => p.name === "Queenstown");
+    expect(hamilton).toBeDefined();
+    expect(hamilton!.code).toBe("HLZ");
+    expect(hamilton!.lon).toBeGreaterThan(174);
+    expect(hamilton!.lat).toBeLessThan(-37);
+
+    expect(queenstown).toBeDefined();
+    expect(queenstown!.code).toBe("ZQN");
+    expect(queenstown!.lon).toBeGreaterThan(168);
+    expect(queenstown!.lat).toBeLessThan(-44);
+
+    for (const p of NZ_TASMAN_PLACES) {
+      expect(p.code).toMatch(/^[A-Z]{3}$/);
+      expect(p.pop).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  test("compute populates transferable placeSamples for in-bounds places and skips when showPlaces is false", async () => {
+    const posted: WorkerResponse[] = [];
+    const { runtime } = createStubWasm();
+    const ctrl = createSpatialWorkerController(runtime, (m) => posted.push(m));
+    // Grid covering NZ (150..190, -52..-28) using real GridSpec fields (no lonMax/latMax)
+    const m: WeatherManifest = {
+      ...makeManifest("NZ", 4, 4, 150, -52),
+      grid: {
+        width: 4,
+        height: 4,
+        lonMin: 150,
+        latMin: -52,
+        dx: 13.34,
+        dy: 8,
+        rowOrder: "south-to-north",
+        crs: "EPSG:4326",
+      },
+    };
+    await ctrl.enqueue({ type: "init", sessionId: 1, manifest: m });
+    await ctrl.enqueue({ type: "loadFrame", sessionId: 1, hour: 0, buffer: makeFakeFrame(4, 4, 0, 1012) });
+
+    await ctrl.enqueue({
+      type: "compute",
+      sessionId: 1,
+      requestId: 1,
+      hourFloat: 0,
+      showIsobars: false,
+      showRain: false,
+      showWind: false,
+      showPlaces: true,
+      windStride: 5,
+      pin: null,
+    });
+    const compWith = posted.find((r) => r.type === "computed" && r.requestId === 1);
+    expect(compWith?.type).toBe("computed");
+    if (compWith?.type === "computed") {
+      expect(compWith.placeSamples).not.toBeNull();
+      expect(compWith.placeSamples!.count).toBeGreaterThan(20);
+      expect(compWith.placeSamples!.data.length).toBe(
+        compWith.placeSamples!.count * PLACE_SAMPLE_STRIDE,
+      );
+    }
+
+    await ctrl.enqueue({
+      type: "compute",
+      sessionId: 1,
+      requestId: 2,
+      hourFloat: 0,
+      showIsobars: false,
+      showRain: false,
+      showWind: false,
+      showPlaces: false,
+      windStride: 5,
+      pin: null,
+    });
+    const compWithout = posted.find((r) => r.type === "computed" && r.requestId === 2);
+    expect(compWithout?.type).toBe("computed");
+    if (compWithout?.type === "computed") {
+      expect(compWithout.placeSamples).toBeNull();
+    }
   });
 });

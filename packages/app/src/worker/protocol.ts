@@ -37,6 +37,15 @@ export interface WindBarbPayload {
   readonly count: number;
 }
 
+/** Stride in floats per sampled place: `[placeIdx, prmslHpa, u10Ms, v10Ms, rain6HrMm, tmp2mC, tcdcPct]`. */
+export const PLACE_SAMPLE_STRIDE = 7;
+
+export interface PlaceSamplesPayload {
+  /** Flat `[placeIdx, prmslHpa, u10Ms, v10Ms, rain6HrMm, tmp2mC, tcdcPct, ...]` */
+  readonly data: Float32Array;
+  readonly count: number;
+}
+
 export interface PressureCenter {
   readonly kind: "H" | "L";
   readonly lon: number;
@@ -80,6 +89,7 @@ export type WorkerRequest =
       readonly showIsobars: boolean;
       readonly showRain: boolean;
       readonly showWind: boolean;
+      readonly showPlaces?: boolean;
       readonly windStride: number;
       readonly pin: PinCoord | null;
     };
@@ -116,6 +126,7 @@ export type WorkerResponse =
       readonly windBarbs: WindBarbPayload | null;
       readonly centers: readonly PressureCenter[];
       readonly pinSample: PinSample | null;
+      readonly placeSamples: PlaceSamplesPayload | null;
       readonly telemetry: WorkerTelemetry;
     }
   | {
