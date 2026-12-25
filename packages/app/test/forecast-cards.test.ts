@@ -67,6 +67,28 @@ describe("Daily forecast cards & Sky spells", () => {
     expect(sun.sunsetHour!).toBeLessThan(21.2);
   });
 
+  test("day icon aligns with period rain thresholds so trace drizzle across periods stays cloudy", () => {
+    // All 4 samples on the same local AU East day (UTC+11): 02:00, 08:00, 14:00, 20:00
+    // 0.2 + 0.1 + 0.0 + 0.2 = 0.5 mm total, but no 6-hour period reaches 0.4 mm
+    const traceSamples: PointTimelineSample[] = [
+      { hour: 21, rain3HrMm: 0.2, windKnots: 4, tmp2mC: 17, tcdcPct: 75 }, // overnight
+      { hour: 27, rain3HrMm: 0.2, windKnots: 5, tmp2mC: 21, tcdcPct: 60 }, // morning
+      { hour: 33, rain3HrMm: 0.1, windKnots: 8, tmp2mC: 23, tcdcPct: 45 }, // afternoon
+      { hour: 39, rain3HrMm: 0.0, windKnots: 6, tmp2mC: 20, tcdcPct: 20 }, // evening
+    ];
+    const cards = buildDailyForecastCards(
+      traceSamples,
+      Date.parse("2026-12-20T18:00:00Z"),
+      "au-east",
+      Date.parse("2026-12-21T00:00:00Z"),
+    );
+    expect(cards.length).toBe(1);
+    const day = cards[0]!;
+    expect(day.totalRainMm).toBe(0.5);
+    expect(day.icon).not.toBe("light-rain");
+    expect(day.icon).not.toBe("heavy-rain");
+  });
+
   test("pickWeatherIcon classifies day & night sky and rain states", () => {
     expect(pickWeatherIcon(0, 10)).toBe("sun");
     expect(pickWeatherIcon(0, 45)).toBe("partly-cloudy");

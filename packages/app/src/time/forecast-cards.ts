@@ -541,6 +541,12 @@ export function buildDailyForecastCards(
         ? computeSunTimes(dateKey, pinLat, pinLon, timeZone)
         : { sunriseHour: null, sunsetHour: null, sunriseLabel: null, sunsetLabel: null };
 
+    // Align the day icon's rain threshold with the 6-hour period icons and buildDaySummary:
+    // trace drizzle spread across 4 periods (e.g. 0.2 + 0.1 + 0 + 0.2 = 0.5 mm) shouldn't
+    // display a rain icon when every period is dry/cloudy.
+    const maxPartRainMm = Math.max(0, ...builtParts.map((p) => p.rainMm));
+    const dayIconRainMm = totalRainMm >= 12 ? Math.max(maxPartRainMm, 4.0) : maxPartRainMm;
+
     cards.push({
       dateKey,
       dayIndex,
@@ -548,7 +554,7 @@ export function buildDailyForecastCards(
       title,
       subtitle: day.subtitle,
       isExtended: dayIndex >= 5,
-      icon: pickWeatherIcon(totalRainMm, avgCloud),
+      icon: pickWeatherIcon(dayIconRainMm, avgCloud),
       highC,
       lowC,
       totalRainMm,
