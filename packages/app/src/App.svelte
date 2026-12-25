@@ -11,7 +11,11 @@
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { isTraceEnabled, traceLog } from "./debug/trace.ts";
-  import { RAIN_BAND_PALETTE } from "./map/layers.ts";
+  import {
+    RAIN_BAND_PALETTE,
+    type PlaceLabelMode,
+    type RenderedStation,
+  } from "./map/layers.ts";
   import {
     clampViewport,
     createDefaultViewport,
@@ -38,6 +42,7 @@
   import type {
     IsolinePayload,
     PinSample,
+    PlaceSamplesPayload,
     PressureCenter,
     RainBandPayload,
     WindBarbPayload,
@@ -65,6 +70,8 @@
     showIsobars?: boolean;
     showWind?: boolean;
     showPlaces?: boolean;
+    placeLabelMode?: PlaceLabelMode;
+    pinPanelOpen?: boolean;
     showTelemetry?: boolean;
     windStride?: number;
     playbackSpeed?: 1 | 2 | 4;
@@ -125,6 +132,13 @@
   let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
   let showWind = $state<boolean>(savedPrefs.showWind ?? true);
   let showPlaces = $state<boolean>(savedPrefs.showPlaces ?? true);
+  let placeLabelMode = $state<PlaceLabelMode>(
+    savedPrefs.placeLabelMode === "compact" ||
+      savedPrefs.placeLabelMode === "codes" ||
+      savedPrefs.placeLabelMode === "names"
+      ? savedPrefs.placeLabelMode
+      : "codes",
+  );
   let windStride = $state<number>(
     typeof savedPrefs.windStride === "number" && savedPrefs.windStride >= 3 && savedPrefs.windStride <= 8
       ? savedPrefs.windStride
@@ -136,7 +150,9 @@
   let playbackSpeed = $state<1 | 2 | 4>(
     savedPrefs.playbackSpeed === 2 || savedPrefs.playbackSpeed === 4 ? savedPrefs.playbackSpeed : 1,
   );
-  let pinPanelOpen = $state<boolean>(!initialMobile);
+  let pinPanelOpen = $state<boolean>(
+    typeof savedPrefs.pinPanelOpen === "boolean" ? savedPrefs.pinPanelOpen : !initialMobile,
+  );
   let layersOpen = $state<boolean>(false);
   let aboutOpen = $state<boolean>(false);
   let timeJumpOpen = $state<boolean>(false);
@@ -158,11 +174,17 @@
   let rainBands = $state<RainBandPayload | null>(null);
   let windBarbs = $state<WindBarbPayload | null>(null);
   let centers = $state<readonly PressureCenter[]>([]);
+  let placeSamples = $state<PlaceSamplesPayload | null>(null);
   let telemetry = $state<WorkerTelemetry | null>(null);
   let drawMs = $state<number>(0);
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
+  let scrubberEl: HTMLInputElement | undefined = $state();
   let lastProjection: MapProjection | null = null;
+  let renderedStations: RenderedStation[] = [];
+  let hoveredStation = $state<RenderedStation | null>(null);
+  let lockedStation = $state<RenderedStation | null>(null);
+  let activeStation = $derived(lockedStation ?? hoveredStation);
   let viewport = $state<ViewportState | null>(null);
   let isPanning = $state<boolean>(false);
 
@@ -207,7 +229,13 @@
     return { sessionId: activeSessionId, signal: activeStreamController.signal };
   }
 
-  let minHour = $derived(loadedHours.length ? loadedHours[0]! : 0);
+  // Start scrubber/playback at f003 (first frame with GFS accumulated precip) when available,
+  // keeping f000 loaded for analysis/API without flashing a rain-free first frame.
+  let minHour = $derived.by(() => {
+    if (!loadedHours.length) return 3;
+    const firstWithRain = loadedHours.find((h) => h >= 3);
+    return firstWithRain ?? loadedHours[0]!;
+  });
   let maxHour = $derived(loadedHours.length ? loadedHours[loadedHours.length - 1]! : 24);
   let totalExpectedFrames = $derived(manifest?.frames.length ?? 0);
   let totalMaxHour = $derived(
@@ -377,14 +405,51 @@
     return pickWeatherIcon(rain6, cloud, isNight);
   });
 
-  let pinTodayCard = $derived.by(() => {
-    if (!manifest || timelineSamples.length < 2) return null;
-    const cards = buildDailyForecastCards(
+  let pinDailyCards = $derived.by(() => {
+    if (!manifest || timelineSamples.length < 2) return [];
+    return buildDailyForecastCards(
       timelineSamples,
       Date.parse(manifest.issuedAt),
       activeRegion,
     );
-    return cards[0] ?? null;
+  });
+
+  let pinActiveCard = $derived.by(() => {
+    if (!manifest || pinDailyCards.length === 0) return null;
+    const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
+    const p = utcMsToNzParts(validMs);
+    const key = `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+    return pinDailyCards.find((c) => c.dateKey === key) ?? pinDailyCards[0] ?? null;
+  });
+
+  let pinLiveSummary = $derived.by((): string | null => {
+    if (!pinSample) return null;
+    const rain = Number.isFinite(pinSample.rain6HrMm) ? pinSample.rain6HrMm : 0;
+    const cloud = Number.isFinite(pinSample.tcdcPct) ? pinSample.tcdcPct : null;
+    const windKmh = pinWind ? Math.round(pinWind.speedKnots * 1.852) : 0;
+
+    let sky: string;
+    if (rain >= 15) sky = "Heavy rain";
+    else if (rain >= 5) sky = "Steady rain";
+    else if (rain >= 1) sky = "Light rain";
+    else if (rain >= 0.3) sky = "Passing showers";
+    else if (cloud !== null) {
+      if (cloud >= 80) sky = "Overcast, dry";
+      else if (cloud >= 55) sky = "Mostly cloudy, dry";
+      else if (cloud >= 25) sky = "Partly cloudy, dry";
+      else sky = "Mostly clear";
+    } else {
+      sky = "Dry";
+    }
+
+    let windDesc: string;
+    if (windKmh >= 60) windDesc = "gale winds";
+    else if (windKmh >= 40) windDesc = "strong winds";
+    else if (windKmh >= 22) windDesc = "breezy";
+    else if (windKmh >= 10) windDesc = "light winds";
+    else windDesc = "calm";
+
+    return `${sky}, ${windDesc}`;
   });
 
   function compassDir(deg: number): string {
@@ -426,6 +491,7 @@
       showIsobars,
       showRain,
       showWind,
+      showPlaces,
       windStride: adaptiveWindStride,
       pin: pin ? { lon: pin.lon, lat: pin.lat } : null,
     };
@@ -448,6 +514,7 @@
   function redrawCanvas() {
     if (!canvasEl || !manifest) return;
     const vp = ensureViewport();
+    const validEpochSec = Math.round(Date.parse(manifest.issuedAt) / 1000 + hourFloat * 3600);
     const res = renderSynopticCanvas(canvasEl, {
       grid: manifest.grid,
       viewport: vp,
@@ -456,10 +523,81 @@
       windBarbs,
       centers,
       showPlaces,
+      placeSamples,
+      placeLabelMode,
+      validEpochSec,
+      hoveredPlaceIdx: activeStation?.placeIdx ?? null,
+      pinBadge: pinSample
+        ? {
+            tmp2mC: pinSample.tmp2mC,
+            rain6HrMm: pinSample.rain6HrMm,
+            tcdcPct: pinSample.tcdcPct,
+            u10Ms: pinSample.u10Ms,
+            v10Ms: pinSample.v10Ms,
+            validEpochSec,
+          }
+        : null,
       pin,
     });
     drawMs = res.drawMs;
     lastProjection = res.projection;
+    renderedStations = res.stations;
+    if (lockedStation) {
+      const updated = renderedStations.find((s) => s.placeIdx === lockedStation!.placeIdx) ?? null;
+      lockedStation = updated;
+    }
+    if (hoveredStation) {
+      const updated = renderedStations.find((s) => s.placeIdx === hoveredStation!.placeIdx) ?? null;
+      hoveredStation = updated;
+    }
+  }
+
+  function findStationAt(px: number, py: number, maxRadius: number): RenderedStation | null {
+    let best: RenderedStation | null = null;
+    let bestD = maxRadius;
+    for (const st of renderedStations) {
+      const d = Math.hypot(px - st.x, py - st.y);
+      if (d <= Math.max(st.r, bestD)) {
+        if (!best || d < bestD) {
+          best = st;
+          bestD = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  function pinStation(st: RenderedStation) {
+    const p = NZ_TASMAN_PLACES[st.placeIdx];
+    if (!p) return;
+    pin = { lon: p.lon, lat: p.lat, label: p.name };
+    lockedStation = null;
+    hoveredStation = null;
+    requestCompute();
+    requestTimelineSample();
+  }
+
+  function unpinLocation() {
+    pin = null;
+    pinSample = null;
+    timelineSamples = [];
+    requestCompute();
+    redrawCanvas();
+  }
+
+  function stationWeatherIcon(st: RenderedStation): WeatherIconKind {
+    const p = NZ_TASMAN_PLACES[st.placeIdx];
+    let isNight = false;
+    if (manifest && p) {
+      const validEpochSec = Date.parse(manifest.issuedAt) / 1000 + hourFloat * 3600;
+      const solarHr = (((validEpochSec / 3600 + p.lon / 15) % 24) + 24) % 24;
+      isNight = solarHr < 6 || solarHr >= 20;
+    }
+    return pickWeatherIcon(
+      Number.isFinite(st.rain6HrMm) ? st.rain6HrMm : 0,
+      Number.isFinite(st.tcdcPct) ? st.tcdcPct : null,
+      isNight,
+    );
   }
 
   function pinAtCanvasPoint(px: number, py: number) {
@@ -506,16 +644,31 @@
   }
 
   function handlePointerMove(event: PointerEvent) {
-    if (!canvasEl || !manifest || !activePointers.has(event.pointerId)) return;
+    if (!canvasEl || !manifest) return;
     const rect = canvasEl.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
+
+    // Desktop hover hit-test over station dots when not dragging/panning
+    if (!activePointers.has(event.pointerId)) {
+      if (event.pointerType === "mouse" && showPlaces && !lockedStation && renderedStations.length > 0) {
+        const hit = findStationAt(x, y, 14);
+        if ((hit?.placeIdx ?? null) !== (hoveredStation?.placeIdx ?? null)) {
+          hoveredStation = hit;
+          redrawCanvas();
+        }
+      }
+      return;
+    }
+
     const prev = activePointers.get(event.pointerId)!;
     activePointers.set(event.pointerId, { x, y });
 
     if (activePointers.size === 2) {
       const vp = ensureViewport();
       if (!vp || pinchStartDist < 1) return;
+      lockedStation = null;
+      hoveredStation = null;
       const pts = [...activePointers.values()];
       const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
       const midX = (pts[0]!.x + pts[1]!.x) * 0.5;
@@ -535,6 +688,8 @@
       if (totalDist > 5) {
         dragMoved = true;
         isPanning = true;
+        lockedStation = null;
+        hoveredStation = null;
       }
       if (dragMoved) {
         const vp = ensureViewport();
@@ -543,6 +698,13 @@
           redrawCanvas();
         }
       }
+    }
+  }
+
+  function handlePointerLeave() {
+    if (hoveredStation) {
+      hoveredStation = null;
+      redrawCanvas();
     }
   }
 
@@ -560,7 +722,18 @@
       dragPointerId = null;
       isPanning = false;
       if (wasSingleTap && pt) {
-        pinAtCanvasPoint(pt.x, pt.y);
+        const hitRadius = event.pointerType === "touch" ? 20 : 14;
+        const stationHit = showPlaces ? findStationAt(pt.x, pt.y, hitRadius) : null;
+        if (stationHit) {
+          lockedStation =
+            lockedStation?.placeIdx === stationHit.placeIdx ? null : stationHit;
+          redrawCanvas();
+        } else if (lockedStation) {
+          lockedStation = null;
+          redrawCanvas();
+        } else {
+          pinAtCanvasPoint(pt.x, pt.y);
+        }
       }
     } else if (activePointers.size === 1) {
       // One finger lifted from pinch -> cleanly resume single-pointer tracking without pinning
@@ -575,6 +748,8 @@
   function handleWheel(event: WheelEvent) {
     if (!canvasEl || !manifest) return;
     event.preventDefault();
+    lockedStation = null;
+    hoveredStation = null;
     const vp = ensureViewport();
     if (!vp) return;
     const rect = canvasEl.getBoundingClientRect();
@@ -670,6 +845,10 @@
     rainBands = null;
     windBarbs = null;
     centers = [];
+    placeSamples = null;
+    renderedStations = [];
+    hoveredStation = null;
+    lockedStation = null;
     try {
       const m = await fetchRegionManifest(nextRegion, signal);
       if (signal.aborted || sessionId !== activeSessionId) return;
@@ -678,8 +857,8 @@
         const lastH = m.frames[m.frames.length - 1]!.hour;
         hourFloat = getNowHourFloat({
           issuedAtMs: Date.parse(m.issuedAt),
-          minHour: m.frames[0]!.hour,
-          maxHour: Math.min(48, lastH),
+          minHour: Math.max(3, m.frames[0]!.hour),
+          maxHour: lastH,
           totalMaxHour: lastH,
         });
       }
@@ -862,13 +1041,26 @@
     void showRain;
     void showIsobars;
     void showWind;
+    void showPlaces;
     void adaptiveWindStride;
     void hourFloat;
     untrack(() => requestCompute());
   });
 
   $effect(() => {
+    // Keep native <input type="range"> thumb in sync whenever minHour/maxHour expand during streaming
+    // (otherwise the browser clamps the thumb when the first frame loads and leaves it stuck left).
+    if (scrubberEl) {
+      void minHour;
+      void maxHour;
+      scrubberEl.value = String(hourFloat);
+    }
+  });
+
+  $effect(() => {
     void showPlaces;
+    void placeLabelMode;
+    void pinPanelOpen;
     if (viewMode === "map") {
       requestAnimationFrame(() => redrawCanvas());
     }
@@ -883,6 +1075,8 @@
           showIsobars,
           showWind,
           showPlaces,
+          placeLabelMode,
+          pinPanelOpen,
           showTelemetry,
           windStride,
           playbackSpeed,
@@ -899,6 +1093,11 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.code === "Escape") {
+      if (lockedStation) {
+        lockedStation = null;
+        redrawCanvas();
+        return;
+      }
       if (layersOpen) {
         layersOpen = false;
         return;
@@ -941,6 +1140,51 @@
   onMount(() => {
     let disposed = false;
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
+    let lastManifestCheckMs = Date.now();
+    let manifestCheckInFlight = false;
+    const RESUME_CHECK_THROTTLE_MS = 2 * 60 * 1000;
+
+    const checkManifestForUpdates = (reason: string, force = false) => {
+      if (disposed || document.hidden || !manifest || !worker || manifestCheckInFlight) return;
+      const now = Date.now();
+      if (!force && now - lastManifestCheckMs < RESUME_CHECK_THROTTLE_MS) return;
+      lastManifestCheckMs = now;
+      manifestCheckInFlight = true;
+      const targetRegion = activeRegion;
+      void (async () => {
+        try {
+          const nextM = await fetchRegionManifest(targetRegion);
+          if (disposed || targetRegion !== activeRegion) return;
+          if (
+            nextM.runId !== manifest?.runId ||
+            nextM.frames.length > (manifest?.frames.length ?? 0)
+          ) {
+            const { sessionId: nextSid } = beginSession(`manifest.refresh:${reason}`);
+            manifest = nextM;
+            loadedHours = [];
+            if (nextM.frames.length > 0) {
+              const lastH = nextM.frames[nextM.frames.length - 1]!.hour;
+              hourFloat = getNowHourFloat({
+                issuedAtMs: Date.parse(nextM.issuedAt),
+                minHour: Math.max(3, nextM.frames[0]!.hour),
+                maxHour: lastH,
+                totalMaxHour: lastH,
+              });
+            }
+            worker?.postMessage({
+              type: "init",
+              sessionId: nextSid,
+              manifest: nextM,
+              trace: isTraceEnabled(),
+            } satisfies WorkerRequest);
+          }
+        } catch {
+          // Keep current run on transient network errors
+        } finally {
+          manifestCheckInFlight = false;
+        }
+      })();
+    };
 
     const onResize = () => redrawCanvas();
     const onVisibilityChange = () => {
@@ -949,15 +1193,24 @@
           pausedByVisibility = true;
           stopPlay();
         }
-      } else if (pausedByVisibility) {
-        pausedByVisibility = false;
-        playing = true;
-        lastPlayTs = 0;
-        rafId = requestAnimationFrame(tickPlay);
+      } else {
+        checkManifestForUpdates("visibility.resume", false);
+        if (pausedByVisibility) {
+          pausedByVisibility = false;
+          playing = true;
+          lastPlayTs = 0;
+          rafId = requestAnimationFrame(tickPlay);
+        }
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        checkManifestForUpdates("pageshow.bfcache", true);
       }
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibilityChange);
     // Paint the basemap immediately so the canvas is never blank while frames load
     redrawCanvas();
@@ -1080,8 +1333,8 @@
           const lastH = m.frames[m.frames.length - 1]!.hour;
           hourFloat = getNowHourFloat({
             issuedAtMs: Date.parse(m.issuedAt),
-            minHour: m.frames[0]!.hour,
-            maxHour: Math.min(48, lastH),
+            minHour: Math.max(3, m.frames[0]!.hour),
+            maxHour: lastH,
             totalMaxHour: lastH,
           });
         }
@@ -1179,6 +1432,7 @@
             windBarbs = msg.windBarbs;
             centers = msg.centers;
             pinSample = msg.pinSample;
+            placeSamples = msg.placeSamples;
             redrawCanvas();
             const now = performance.now();
             if (!pendingCompute || now - lastTelemetryUpdateTs >= 180) {
@@ -1214,29 +1468,7 @@
 
         // Periodic background manifest check (15 min) so unattended kiosk tabs pick up new GFS runs
         refreshTimer = setInterval(() => {
-          if (disposed || document.hidden || !manifest || !worker) return;
-          void (async () => {
-            try {
-              const nextM = await fetchRegionManifest(activeRegion);
-              if (disposed) return;
-              if (
-                nextM.runId !== manifest?.runId ||
-                nextM.frames.length > (manifest?.frames.length ?? 0)
-              ) {
-                const { sessionId: nextSid } = beginSession("manifest.refresh");
-                manifest = nextM;
-                loadedHours = [];
-                worker?.postMessage({
-                  type: "init",
-                  sessionId: nextSid,
-                  manifest: nextM,
-                  trace: isTraceEnabled(),
-                } satisfies WorkerRequest);
-              }
-            } catch {
-              // Keep current run on transient network errors
-            }
-          })();
+          checkManifestForUpdates("interval", true);
         }, MANIFEST_REFRESH_MS);
       } catch (err) {
         if (disposed || signal.aborted || sessionId !== activeSessionId) return;
@@ -1258,6 +1490,7 @@
       if (refreshTimer) clearInterval(refreshTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   });
@@ -1281,6 +1514,11 @@
           class:active={viewMode === "forecast"}
           onclick={() => {
             if (playing) stopPlay();
+            if (!pin) {
+              pin = DEFAULT_REGION_PINS[activeRegion];
+              requestCompute();
+              requestTimelineSample();
+            }
             viewMode = "forecast";
           }}
         >
@@ -1344,7 +1582,38 @@
         <label><input type="checkbox" bind:checked={showRain} /> 6h Rain</label>
         <label><input type="checkbox" bind:checked={showIsobars} /> Isobars</label>
         <label><input type="checkbox" bind:checked={showWind} /> Wind Barbs</label>
-        <label><input type="checkbox" bind:checked={showPlaces} /> Place Labels</label>
+        <label><input type="checkbox" bind:checked={showPlaces} /> Place Stations</label>
+        {#if showPlaces}
+          <div class="settings-subrow">
+            <span class="settings-sublabel">Station Style</span>
+            <div class="seg-group settings-seg" role="group" aria-label="Station label style">
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={placeLabelMode === "compact"}
+                onclick={() => (placeLabelMode = "compact")}
+              >
+                Compact
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={placeLabelMode === "codes"}
+                onclick={() => (placeLabelMode = "codes")}
+              >
+                Codes
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={placeLabelMode === "names"}
+                onclick={() => (placeLabelMode = "names")}
+              >
+                Names
+              </button>
+            </div>
+          </div>
+        {/if}
         <label class="stride">
           <span>Barb Density</span>
           <input type="range" min="3" max="8" step="1" bind:value={windStride} />
@@ -1395,13 +1664,100 @@
       class="synoptic-canvas"
       class:panning={isPanning}
       class:zoomed={zoomLevel > 1}
+      class:station-hover={hoveredStation !== null}
       onpointerdown={handlePointerDown}
       onpointermove={handlePointerMove}
+      onpointerleave={handlePointerLeave}
       onpointerup={handlePointerUp}
       onpointercancel={handlePointerUp}
       onwheel={handleWheel}
       ondblclick={handleDblClick}
     ></canvas>
+
+    {#if activeStation}
+      {@const stPlace = NZ_TASMAN_PLACES[activeStation.placeIdx]}
+      {@const stWind =
+        Number.isFinite(activeStation.u10Ms) && Number.isFinite(activeStation.v10Ms)
+          ? windFromUV(activeStation.u10Ms, activeStation.v10Ms)
+          : null}
+      {@const stIcon = stationWeatherIcon(activeStation)}
+      {@const cw = canvasEl?.clientWidth ?? 800}
+      {@const ch = canvasEl?.clientHeight ?? 600}
+      {@const popLeft = Math.max(10, Math.min(cw - 224, activeStation.x + 14))}
+      {@const popTop = Math.max(50, Math.min(ch - 154, activeStation.y - 26))}
+      {#if stPlace}
+        <div
+          class="station-popover"
+          class:interactive={lockedStation !== null}
+          style="left: {popLeft}px; top: {popTop}px;"
+          role="dialog"
+          aria-label="{stPlace.name} weather"
+        >
+          <div class="st-head">
+            <div class="st-title">
+              <strong>{stPlace.name}</strong>
+              <span class="st-code">{stPlace.code}</span>
+            </div>
+            {#if lockedStation}
+              <button
+                type="button"
+                class="st-close"
+                onclick={() => {
+                  lockedStation = null;
+                  redrawCanvas();
+                }}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            {/if}
+          </div>
+          <div class="st-hero">
+            <span class="st-icon" aria-hidden="true">
+              {#if stIcon === "sun"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="4.8" fill="#facc15" /><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7" stroke="#facc15" stroke-width="1.8" stroke-linecap="round" /></svg>
+              {:else if stIcon === "partly-cloudy"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="9.2" cy="9.2" r="3.6" fill="#facc15" /><path d="M7.5 19h10.5a3.5 3.5 0 0 0 .4-6.97A4.8 4.8 0 0 0 9.1 10.9 3.3 3.3 0 0 0 7.5 19Z" fill="#cbd5e1" /></svg>
+              {:else if stIcon === "moon"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M18.8 14.6A7 7 0 0 1 9.4 5.2a7.2 7.2 0 1 0 9.4 9.4Z" fill="#cbd5e1" /></svg>
+              {:else if stIcon === "partly-cloudy-night"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M12.6 10.2A4.4 4.4 0 0 1 7 4.6a4.6 4.6 0 1 0 5.6 5.6Z" fill="#e2e8f0" /><path d="M7.5 19.2h10.4a3.4 3.4 0 0 0 .4-6.77A4.7 4.7 0 0 0 9.2 11.3 3.2 3.2 0 0 0 7.5 19.2Z" fill="#94a3b8" /></svg>
+              {:else if stIcon === "cloud"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M6.5 18.5h11a3.8 3.8 0 0 0 .5-7.57 5.3 5.3 0 0 0-10.1-1.3A3.8 3.8 0 0 0 6.5 18.5Z" fill="#94a3b8" /></svg>
+              {:else if stIcon === "light-rain"}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M6.5 15h11a3.5 3.5 0 0 0 .4-6.97 5 5 0 0 0-9.6-1A3.5 3.5 0 0 0 6.5 15Z" fill="#94a3b8" /><path d="M9 17.5l-1 3M13.5 17.5l-1 3M17.5 17.5l-1 3" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" /></svg>
+              {:else}
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.97 5 5 0 0 0-9.6-1A3.5 3.5 0 0 0 6.5 14.5Z" fill="#64748b" /><path d="M8 17l-1.5 4M12 17l-1.5 4M16 17l-1.5 4M19.5 17l-1.5 4" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" /></svg>
+              {/if}
+            </span>
+            <strong class="st-temp">
+              {Number.isFinite(activeStation.tmp2mC) ? `${Math.round(activeStation.tmp2mC)}°C` : "—"}
+            </strong>
+            {#if Number.isFinite(activeStation.tcdcPct)}
+              <span class="st-cloud">{Math.round(activeStation.tcdcPct)}% cloud</span>
+            {/if}
+          </div>
+          <div class="st-metrics">
+            <span>
+              {#if stWind}
+                {Math.round(stWind.speedKnots * 1.852)} km/h {compassDir(stWind.fromDeg)}
+              {:else}
+                —
+              {/if}
+            </span>
+            <span>· {Number.isFinite(activeStation.rain6HrMm) ? activeStation.rain6HrMm.toFixed(1) : "0.0"} mm</span>
+            <span>· {Number.isFinite(activeStation.prmslHpa) ? activeStation.prmslHpa.toFixed(0) : "—"} hPa</span>
+          </div>
+          {#if lockedStation}
+            <button type="button" class="st-pin-btn" onclick={() => pinStation(activeStation)}>
+              Pin {stPlace.name}
+            </button>
+          {:else}
+            <div class="st-hint">Click dot to pin</div>
+          {/if}
+        </div>
+      {/if}
+    {/if}
 
     <div class="zoom-controls" aria-label="Map zoom controls">
       <button type="button" class="zoom-btn" onclick={() => zoomByStep(1.4)} disabled={zoomLevel >= 8} title="Zoom in">+</button>
@@ -1414,28 +1770,39 @@
     </div>
 
     <aside class="pin-panel" class:collapsed={!pinPanelOpen}>
-      <button
-        class="panel-toggle"
-        onclick={() => (pinPanelOpen = !pinPanelOpen)}
-        aria-expanded={pinPanelOpen}
-        title={pinPanelOpen ? "Hide location panel" : "Tap to search NZ address or view details"}
-      >
-        {#if pinPanelOpen}
-          ← Map
-        {:else if pin && pinSample}
-          <span class="loc-pill-name">{pin.label}</span>
-          <span class="loc-pill-vals">
-            {#if Number.isFinite(pinSample.tmp2mC)}{Math.round(pinSample.tmp2mC)}°C · {/if}{pinSample.prmslHpa.toFixed(0)} hPa ·
-            {#if pinWind}{pinWind.speedKnots.toFixed(0)}kt {compassDir(pinWind.fromDeg)}{:else}—{/if} ·
-            {pinSample.rain6HrMm.toFixed(1)}mm
-          </span>
-          <span class="loc-pill-chev" aria-hidden="true">▾</span>
-        {:else if pin}
-          Pin: {pin.label} <span class="loc-pill-chev" aria-hidden="true">▾</span>
-        {:else}
-          Pin Address <span class="loc-pill-chev" aria-hidden="true">▾</span>
+      <div class="panel-toggle-row">
+        <button
+          class="panel-toggle"
+          onclick={() => (pinPanelOpen = !pinPanelOpen)}
+          aria-expanded={pinPanelOpen}
+          title={pinPanelOpen ? "Hide location panel" : "Tap to search NZ address or view details"}
+        >
+          {#if pinPanelOpen}
+            <span>Hide panel</span> <span class="loc-pill-chev" aria-hidden="true">▴</span>
+          {:else if pin && pinSample}
+            <span class="loc-pill-name">{pin.label}</span>
+            <span class="loc-pill-vals">
+              {#if Number.isFinite(pinSample.tmp2mC)}<strong>{Math.round(pinSample.tmp2mC)}°</strong> · {/if}{#if pinWind}{Math.round(pinWind.speedKnots * 1.852)} km/h {compassDir(pinWind.fromDeg)}{:else}—{/if}{#if pinSample.rain6HrMm >= 0.1} · {pinSample.rain6HrMm.toFixed(1)}mm{/if}
+            </span>
+            <span class="loc-pill-chev" aria-hidden="true">▾</span>
+          {:else if pin}
+            Pin: {pin.label} <span class="loc-pill-chev" aria-hidden="true">▾</span>
+          {:else}
+            Pin Address <span class="loc-pill-chev" aria-hidden="true">▾</span>
+          {/if}
+        </button>
+        {#if !pinPanelOpen && pin}
+          <button
+            type="button"
+            class="unpin-pill-btn"
+            onclick={unpinLocation}
+            title="Unpin {pin.label}"
+            aria-label="Unpin {pin.label}"
+          >
+            ×
+          </button>
         {/if}
-      </button>
+      </div>
 
       {#if pinPanelOpen}
         <div class="address-row">
@@ -1503,7 +1870,20 @@
               </div>
               <div class="readout-head-copy">
                 <div class="readout-title">
-                  <span>{pin.label}</span>
+                  <span class="readout-place-row">
+                    <span>{pin.label}</span>
+                    <button
+                      type="button"
+                      class="unpin-btn"
+                      onclick={unpinLocation}
+                      title="Unpin {pin.label}"
+                      aria-label="Unpin {pin.label}"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                    </button>
+                  </span>
                   {#if Number.isFinite(pinSample.tmp2mC)}
                     <strong class="readout-temp-big">{Math.round(pinSample.tmp2mC)}°C</strong>
                   {/if}
@@ -1512,14 +1892,14 @@
                   {#if Number.isFinite(pinSample.tcdcPct)}
                     <span>{Math.round(pinSample.tcdcPct)}% cloud</span>
                   {/if}
-                  {#if pinTodayCard && pinTodayCard.highC !== null && pinTodayCard.lowC !== null}
-                    <span>· Today {pinTodayCard.highC}°/{pinTodayCard.lowC}°</span>
+                  {#if pinActiveCard && pinActiveCard.highC !== null && pinActiveCard.lowC !== null}
+                    <span>· {pinActiveCard.shortLabel} {pinActiveCard.highC}°/{pinActiveCard.lowC}°</span>
                   {/if}
                 </div>
               </div>
             </div>
-            {#if pinTodayCard}
-              <div class="readout-summary">{pinTodayCard.summary}</div>
+            {#if pinLiveSummary}
+              <div class="readout-summary">{pinLiveSummary}</div>
             {/if}
             <div class="readout-grid">
               <div>
@@ -1655,6 +2035,7 @@
             {/each}
           </div>
           <input
+            bind:this={scrubberEl}
             class="scrubber"
             class:is-snapped={snappedTick !== null}
             type="range"
@@ -1942,6 +2323,152 @@
     font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     color: #93c5fd;
+  }
+
+  .settings-subrow {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 2px 0 4px 18px;
+  }
+
+  .settings-sublabel {
+    font-size: 11px;
+    color: #94a3b8;
+  }
+
+  .settings-seg {
+    display: inline-flex;
+    width: fit-content;
+  }
+
+  .synoptic-canvas.station-hover {
+    cursor: pointer;
+  }
+
+  .station-popover {
+    position: absolute;
+    z-index: 18;
+    width: 212px;
+    padding: 9px 11px;
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 9px;
+    color: #f8fafc;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.45);
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+  }
+
+  .station-popover.interactive {
+    pointer-events: auto;
+  }
+
+  .st-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+
+  .st-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .st-title strong {
+    font-size: 13px;
+    color: #f8fafc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .st-code {
+    font-size: 10px;
+    font-weight: 700;
+    color: #93c5fd;
+    background: rgba(37, 99, 235, 0.22);
+    border: 1px solid rgba(96, 165, 250, 0.3);
+    border-radius: 4px;
+    padding: 0 4px;
+    letter-spacing: 0.03em;
+  }
+
+  .st-close {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+  }
+
+  .st-close:hover {
+    color: #ffffff;
+  }
+
+  .st-hero {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+  }
+
+  .st-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .st-temp {
+    font-size: 18px;
+    font-weight: 700;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .st-cloud {
+    font-size: 11px;
+    color: #cbd5e1;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .st-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 11px;
+    color: #cbd5e1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .st-pin-btn {
+    margin-top: 7px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(96, 165, 250, 0.45);
+    background: rgba(37, 99, 235, 0.28);
+    color: #dbeafe;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .st-pin-btn:hover {
+    background: #2563eb;
+    color: #ffffff;
+  }
+
+  .st-hint {
+    margin-top: 5px;
+    font-size: 10px;
+    color: #94a3b8;
   }
 
   .map-time-chip {
@@ -2531,6 +3058,61 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  .panel-toggle-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+  }
+
+  .unpin-pill-btn {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.86);
+    color: #94a3b8;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .unpin-pill-btn:hover {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.5);
+  }
+
+  .readout-place-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .unpin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .unpin-btn:hover {
+    background: rgba(248, 113, 113, 0.16);
+    color: #f87171;
   }
 
   .loc-pill-name {

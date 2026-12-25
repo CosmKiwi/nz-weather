@@ -24,7 +24,7 @@
 
 ---
 
-## `v0.2.2` — Packer Speed, Temp/Cloud Planes, Multi-Region Profiles & npm Packaging (Ready to Ship)
+## `v0.2.2` — Packer Speed, Temp/Cloud Planes, Multi-Region Profiles & npm Packaging (Shipped)
 
 - [x] **In-Memory `grib2-crop batch` Mode:** Stream GRIB2 slices via stdin/stdout (`grib::from_bytes()`) with parameterized crop flags (`--lon-min`, `--lat-min`, `--width`, `--height`) to eliminate ~320 process spawns and temp `.grib2` disk I/O per run.
 - [x] **Add `TMP:2 m above ground` & `TCDC:entire atmosphere` to `CWX1`:** Leverage `CWX1`'s dynamic `varCount` / plane table (`tmp2m` as `int16` 0.1 °C, `tcdc` as `uint8` 0–100% cloud cover) while keeping `decodeCWX1()` 100% backwards-compatible with 4-plane v0.1 frames and `golden-2x2.cwx1`. Expose `tmp2mC` and `tcdcPct` in `/api/point` and `/mcp`.
@@ -33,12 +33,37 @@
 
 ---
 
-## `v0.2.3` — Everyday "Simple Mode" (`Forecast | Map`) & Region Switcher (Ready to Ship)
+## `v0.2.3` — Everyday "Simple Mode" (`Forecast | Map`) & Region Switcher (Shipped)
 
 - [x] **Top-Level `Forecast | Map` Toggle:** Persisted in `localStorage` so everyday users can jump straight to a clean daily forecast view alongside the 60 FPS synoptic map.
 - [x] **`📍 My Location` & ANZ Address Search:** `navigator.geolocation` + reverse-geocode via `@cosmkiwi/anz-address` `/api/reverse` + `<AddressComplete country="anz" mode="edge" />` with automatic region detection (`nz` / `au-east` / `au-west`) from `(lat, lon)`.
 - [x] **Swipeable 10-Day Forecast Cards (`scroll-snap-type: x mandatory`):** Plain-English day summary, Hi/Lo °C, crisp SVG weather icons (Sun / Partly Cloudy / Cloud / Light Rain / Heavy Rain), 4 time-of-day rows (Morning, Afternoon, Evening, Overnight) with icon, °C, expected rain (mm), and plain-English wind in km/h, plus a `View on Map →` jump button.
 - [x] **Region Switcher (`NZ | AU East | AU West`) & Sunny/Cloudy `SpellBar`:** Compact region switcher persisted in `localStorage` and Sunny/Partly Cloudy/Overcast ribbon in `SpellBar` powered by `tcdc` (plus optional subtle map-edge nudge when panning toward an adjacent region).
+
+---
+
+## `v0.2.4` & `v0.2.5` — Forecast Polish, Single-Row Map & Worker Hardening (Shipped)
+
+- [x] **Interactive 24-Hour Temperature Ribbon & Sunrise/Sunset (`v0.2.4`):** Full `00h → 24h` 5°C meteorological color bar on every card with mouse/touch scrubbing, astronomical sunrise/sunset markers (`computeSunTimes`), directional wind arrows, strong-wind header icons, unified floating map date chip + `Now` icon, top-right Settings cog, `1×/2×/4×` playback speed, snap-on-release scrubbing, and `@cosmkiwi/anz-address-svelte@0.4.4`.
+- [x] **Web Worker Session Isolation, SW Deploy Resilience & `?trace=1` (`v0.2.5`):** Synchronous `onMount`, memoized `wasmReady` with transient-failure retry, serialized `createSpatialWorkerController`, monotonic `sessionId` + `AbortController` + `inFlightCompute`, network-first HTML navigations in `sw.js`, and optional zero-overhead `?trace=1` logging (`WORKER-1`..`WORKER-6` in [ISSUES.md](ISSUES.md)).
+
+---
+
+## `v0.2.6` — Synoptic Station Plots, Live Pin Readouts & UX Polish (Shipped)
+
+- [x] **Synoptic Station Plots on Map:** Population-scaled dots, Canvas2D vector weather glyphs (day/night sun, moon, cloud, rain), live °C temperatures, and tiered directional wind arrows (`≥ 20 km/h` slate, `≥ 40 km/h` amber double-chevron, `≥ 60 km/h` red gale) driven by zero-lag transferable `placeSamples` from the spatial Web Worker.
+- [x] **Station Style Setting & Hover/Tap Mini-Card:** Settings (`⚙`) segmented toggle (`Compact` | `Codes` | `Names`, defaulting to `Codes`, persisted in `localStorage`) plus floating hover/tap station mini-card with live metrics and one-click `Pin`.
+- [x] **Pinned Location UX & Live Scrubbing:** Always-visible weather/temp/wind icons on the map pin pill, dynamic `pinLiveSummary` + active-day Hi/Lo while scrubbing, one-click Unpin (`×`), and automatic region-default pinning when switching into `Forecast` with no pin.
+- [x] **Scrubber Alignment, `f003` Start & New Favicon:** Start scrubber/playback at `f003` (first frame with GFS rain bands), keep native `<input type="range">` thumb synced to **Now** across Wave 1/2 streaming, fixed Hamilton (`HLZ`) & Queenstown (`ZQN`) Natural Earth coordinates, added part-sun/cloud `icon.svg` favicon, 15-hour expiry window, visible `v{APP_VERSION}` footer/modal badge, and `bun run dev:live` / `pack:local` scripts.
+
+---
+
+## `v0.2.7` — Quality-of-Life & Operational Reliability (Next)
+
+- [ ] **Zero-Jitter Scheduled Ingest (GCP Cloud Run Job + Cloud Scheduler):** Package `grib2-crop` + `packages/packer` into a tiny container on GCP Cloud Run Jobs + Cloud Scheduler (`us-central1`, inside GCP's permanent Always-Free tier) reading NOAA's public GCS mirror over plain HTTPS `206` Range (`storage.googleapis.com/global-forecast-system`, zero GCP SDK; verify `f240` publish lag vs. S3/NOMADS with automatic fallback) for exact on-the-minute 6-hourly publishes. Once live, comment out `schedule:` in `ingest-gfs.yml` (keeping `workflow_dispatch:` as manual backup) so both never double-publish.
+- [ ] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention (safer than age-TTL during multi-day NOAA outages) pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId` and never touching `manifest.json` — keeping R2 permanently compact (~100 MB, well inside the 10 GB free tier).
+- [ ] **Packer Transient Retry & Backoff:** Add 3-attempt exponential backoff on HTTP `206` NOAA range fetches and R2 `PutObject` calls so a single network/5xx blip never aborts a 5-region ingest run.
+- [ ] **One-Tap Error Retry, Deep `/health` & Actions Maintenance:** Add a quick `Retry` button to the app's error chip (no full page reload needed), optional `/health?deep=1` returning `latestRunId` + `stale` for automated uptime/freshness monitoring, and bump GitHub Actions (`actions/checkout`, `actions/setup-node`, `actions/deploy-pages`) to clear Node 20 deprecation warnings.
 
 ---
 

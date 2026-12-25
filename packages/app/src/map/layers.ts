@@ -1,9 +1,11 @@
 import { windFromUV } from "@cosmkiwi/nz-weather";
-import type {
-  IsolinePayload,
-  PressureCenter,
-  RainBandPayload,
-  WindBarbPayload,
+import {
+  PLACE_SAMPLE_STRIDE,
+  type IsolinePayload,
+  type PlaceSamplesPayload,
+  type PressureCenter,
+  type RainBandPayload,
+  type WindBarbPayload,
 } from "../worker/protocol.ts";
 import { NZ_TASMAN_COASTLINE } from "./coastline.ts";
 import { NZ_TASMAN_PLACES } from "./places.ts";
@@ -405,20 +407,216 @@ const PACIFIC_COUNTRY_LABELS: readonly { readonly name: string; readonly lon: nu
   { name: "WALLIS & FUTUNA", lon: 183.8, lat: -13.3 },
 ];
 
+export type PlaceLabelMode = "compact" | "codes" | "names";
+
+export interface RenderedStation {
+  readonly placeIdx: number;
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  readonly prmslHpa: number;
+  readonly u10Ms: number;
+  readonly v10Ms: number;
+  readonly rain6HrMm: number;
+  readonly tmp2mC: number;
+  readonly tcdcPct: number;
+}
+
+type StationIconKind =
+  | "sun"
+  | "moon"
+  | "partly-cloudy"
+  | "partly-cloudy-night"
+  | "cloud"
+  | "light-rain"
+  | "heavy-rain";
+
+function pickStationIcon(rain6HrMm: number, tcdcPct: number, isNight: boolean): StationIconKind {
+  if (Number.isFinite(rain6HrMm) && rain6HrMm >= 6) return "heavy-rain";
+  if (Number.isFinite(rain6HrMm) && rain6HrMm >= 0.4) return "light-rain";
+  if (Number.isFinite(tcdcPct)) {
+    if (tcdcPct >= 75) return "cloud";
+    if (tcdcPct >= 30) return isNight ? "partly-cloudy-night" : "partly-cloudy";
+  }
+  return isNight ? "moon" : "sun";
+}
+
+function drawTinyCloud(ctx: CanvasRenderingContext2D, cx: number, cy: number, fill: string) {
+  ctx.beginPath();
+  ctx.arc(cx - 2.6, cy + 0.8, 2.5, Math.PI * 0.5, Math.PI * 1.5);
+  ctx.arc(cx - 0.5, cy - 1.1, 3.0, Math.PI * 1.0, Math.PI * 1.95);
+  ctx.arc(cx + 2.7, cy + 0.5, 2.3, Math.PI * 1.4, Math.PI * 0.5);
+  ctx.closePath();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.lineWidth = 2.0;
+  ctx.stroke();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function drawStationWeatherIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  kind: StationIconKind,
+) {
+  ctx.save();
+  if (kind === "sun") {
+    // Halo
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.fill();
+    // Rays
+    ctx.strokeStyle = "#d97706";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      ctx.moveTo(cx + Math.cos(a) * 3.5, cy + Math.sin(a) * 3.5);
+      ctx.lineTo(cx + Math.cos(a) * 5.2, cy + Math.sin(a) * 5.2);
+    }
+    ctx.stroke();
+    // Core
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.7, 0, Math.PI * 2);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fill();
+  } else if (kind === "moon") {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.4, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+    ctx.fill();
+    ctx.fillStyle = "#4f46e5";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.5, 0.45, Math.PI * 1.78);
+    ctx.arc(cx + 1.5, cy - 0.8, 2.8, Math.PI * 1.62, 0.65, true);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === "partly-cloudy") {
+    ctx.beginPath();
+    ctx.arc(cx + 2.4, cy - 2.3, 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fill();
+    drawTinyCloud(ctx, cx - 0.6, cy + 1.0, "#64748b");
+  } else if (kind === "partly-cloudy-night") {
+    ctx.fillStyle = "#4f46e5";
+    ctx.beginPath();
+    ctx.arc(cx + 2.5, cy - 2.4, 2.3, 0.4, Math.PI * 1.8);
+    ctx.arc(cx + 3.4, cy - 2.9, 1.8, Math.PI * 1.6, 0.6, true);
+    ctx.closePath();
+    ctx.fill();
+    drawTinyCloud(ctx, cx - 0.6, cy + 1.0, "#64748b");
+  } else if (kind === "cloud") {
+    drawTinyCloud(ctx, cx, cy + 0.3, "#64748b");
+  } else if (kind === "light-rain" || kind === "heavy-rain") {
+    const heavy = kind === "heavy-rain";
+    drawTinyCloud(ctx, cx, cy - 1.1, heavy ? "#334155" : "#475569");
+    ctx.strokeStyle = heavy ? "#1d4ed8" : "#2563eb";
+    ctx.lineWidth = heavy ? 1.45 : 1.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    const offsets = heavy ? [-2.6, 0, 2.6] : [-1.6, 1.6];
+    for (const dx of offsets) {
+      ctx.moveTo(cx + dx, cy + 2.5);
+      ctx.lineTo(cx + dx - 0.8, cy + 5.1);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDirectionalWindIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  fromDeg: number,
+  windKmh: number,
+  onDarkBg = false,
+) {
+  const isGale = windKmh >= 60;
+  const isStrong = windKmh >= 40;
+  // Arrow points in the direction the wind is blowing TOWARD (fromDeg + 180°)
+  const toRad = (((fromDeg + 180) % 360) * Math.PI) / 180;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(toRad);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const drawShape = () => {
+    ctx.beginPath();
+    // Main shaft pointing up (-y)
+    ctx.moveTo(0, 4.2);
+    ctx.lineTo(0, -4.0);
+    // Arrowhead
+    ctx.moveTo(-2.7, -1.3);
+    ctx.lineTo(0, -4.2);
+    ctx.lineTo(2.7, -1.3);
+    if (isStrong) {
+      // Second chevron / strong-wind barb behind the head
+      ctx.moveTo(-2.8, 1.8);
+      ctx.lineTo(0, -0.8);
+      ctx.lineTo(2.8, 1.8);
+    }
+    ctx.stroke();
+  };
+
+  if (!onDarkBg) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.lineWidth = isStrong ? 3.2 : 2.6;
+    drawShape();
+  }
+
+  ctx.strokeStyle = isGale
+    ? onDarkBg
+      ? "#f87171"
+      : "#dc2626"
+    : isStrong
+      ? onDarkBg
+        ? "#fbbf24"
+        : "#d97706"
+      : onDarkBg
+        ? "#cbd5e1"
+        : "#475569";
+  ctx.lineWidth = isStrong ? 1.55 : 1.25;
+  drawShape();
+
+  ctx.restore();
+}
+
 /**
- * Renders zoom-tiered Natural Earth place labels above the rainfall wash with
- * a crisp white halo, screen-space collision avoidance, and pin proximity skipping.
+ * Renders zoom-tiered Natural Earth synoptic station plots (population-scaled dots,
+ * weather icon, temperature, windy indicator, and optional 3-letter code or full name)
+ * above the rainfall wash with screen-space collision avoidance.
+ *
+ * Returns the screen-space hit-test list of rendered stations for hover/tap mini-cards.
  */
 export function drawPlaceLabels(
   ctx: CanvasRenderingContext2D,
   proj: MapProjection,
   pin: { readonly lon: number; readonly lat: number } | null,
-) {
+  placeSamples: PlaceSamplesPayload | null = null,
+  labelMode: PlaceLabelMode = "codes",
+  validEpochSec: number | null = null,
+  hoveredPlaceIdx: number | null = null,
+): RenderedStation[] {
   // Scale tiers by effective pixels-per-degree so mobile (390px) stays uncluttered
   // at synoptic overview and reveals regional/secondary towns as you zoom in.
   const pxPerDeg = proj.drawWidth / Math.max(1, proj.lonMax - proj.lonMin);
-  const maxTier = pxPerDeg >= 50 ? 3 : pxPerDeg >= 28 ? 2 : 1;
+  const maxTier = pxPerDeg >= 44 ? 3 : pxPerDeg >= 24 ? 2 : 1;
   const pinPt = pin ? proj.project(pin.lon, pin.lat) : null;
+
+  // Build quick placeIdx -> offset map into placeSamples.data
+  const sampleOffsetByIdx = new Map<number, number>();
+  if (placeSamples && placeSamples.count > 0) {
+    const data = placeSamples.data;
+    for (let i = 0; i < placeSamples.count; i++) {
+      const off = i * PLACE_SAMPLE_STRIDE;
+      sampleOffsetByIdx.set(Math.round(data[off]!), off);
+    }
+  }
 
   ctx.save();
   ctx.beginPath();
@@ -429,6 +627,7 @@ export function drawPlaceLabels(
   ctx.lineJoin = "round";
 
   const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const rendered: RenderedStation[] = [];
 
   function hasCollision(box: { x1: number; y1: number; x2: number; y2: number }): boolean {
     for (const prev of placed) {
@@ -469,28 +668,92 @@ export function drawPlaceLabels(
     ctx.textAlign = "left";
   }
 
-  for (const place of NZ_TASMAN_PLACES) {
+  for (let placeIdx = 0; placeIdx < NZ_TASMAN_PLACES.length; placeIdx++) {
+    const place = NZ_TASMAN_PLACES[placeIdx]!;
     if (place.tier > maxTier) continue;
     const [x, y] = proj.project(place.lon, place.lat);
-    if (x < 4 || x > proj.widthPx - 4 || y < 8 || y > proj.heightPx - 8) continue;
+    if (x < 6 || x > proj.widthPx - 6 || y < 8 || y > proj.heightPx - 8) continue;
 
-    // Skip labels within 45px of the active pin so e.g. "Wellington" doesn't double up
-    if (pinPt && Math.hypot(x - pinPt[0], y - pinPt[1]) < 45) continue;
+    // Skip stations within 40px of the active pin so e.g. "Wellington" doesn't double up
+    if (pinPt && Math.hypot(x - pinPt[0], y - pinPt[1]) < 40) continue;
 
+    // Population-scaled dot radius (~2.2px small towns -> ~4.8px major metros)
+    const dotR = Math.max(
+      2.2,
+      Math.min(4.8, 2.0 + Math.log10(Math.max(1000, place.pop) / 1000) * 0.78),
+    );
     const isMajor = place.tier === 1;
-    const fontSize = isMajor ? 11 : place.tier === 2 ? 10 : 9.5;
-    ctx.font = `${isMajor ? "600" : "500"} ${fontSize}px system-ui, -apple-system, sans-serif`;
-    const tw = ctx.measureText(place.name).width;
+    const isHovered = hoveredPlaceIdx === placeIdx;
 
-    // Try 3 candidate placements (right, left, above) so nearby cities like Hamilton & Tauranga both fit
+    const sampleOff = sampleOffsetByIdx.get(placeIdx);
+    const prmslHpa = sampleOff !== undefined ? placeSamples!.data[sampleOff + 1]! : Number.NaN;
+    const u10Ms = sampleOff !== undefined ? placeSamples!.data[sampleOff + 2]! : Number.NaN;
+    const v10Ms = sampleOff !== undefined ? placeSamples!.data[sampleOff + 3]! : Number.NaN;
+    const rain6HrMm = sampleOff !== undefined ? placeSamples!.data[sampleOff + 4]! : Number.NaN;
+    const tmp2mC = sampleOff !== undefined ? placeSamples!.data[sampleOff + 5]! : Number.NaN;
+    const tcdcPct = sampleOff !== undefined ? placeSamples!.data[sampleOff + 6]! : Number.NaN;
+
+    const hasWeather = Number.isFinite(tmp2mC);
+    const windVec =
+      Number.isFinite(u10Ms) && Number.isFinite(v10Ms) ? windFromUV(u10Ms, v10Ms) : null;
+    const windKmh = windVec ? windVec.speedKnots * 1.852 : 0;
+    const showWindIcon = windVec !== null && windKmh >= 20;
+
+    // Determine solar local hour for day/night icon (fast, zero Intl cost in 60 FPS loop)
+    let isNight = false;
+    if (validEpochSec !== null) {
+      const solarHr = (((validEpochSec / 3600 + place.lon / 15) % 24) + 24) % 24;
+      isNight = solarHr < 6 || solarHr >= 20;
+    }
+
+    const tempStr = hasWeather ? `${Math.round(tmp2mC)}°` : "";
+    const labelStr =
+      labelMode === "names"
+        ? place.name
+        : labelMode === "codes"
+          ? place.code
+          : hasWeather
+            ? ""
+            : place.code;
+
+    const fontSize = isMajor ? 10.5 : 9.5;
+    const labelFont = `${isMajor ? "600" : "500"} ${fontSize}px system-ui, -apple-system, sans-serif`;
+    const tempFont = `700 ${isMajor ? 10.5 : 9.5}px system-ui, -apple-system, sans-serif`;
+
+    ctx.font = labelFont;
+    const labelW = labelStr ? ctx.measureText(labelStr).width : 0;
+    ctx.font = tempFont;
+    const tempW = tempStr ? ctx.measureText(tempStr).width : 0;
+
+    const iconW = hasWeather ? 12 : 0;
+    const windW = hasWeather && showWindIcon ? 10 : 0;
+    const gap = 2.5;
+    const badgeW =
+      (labelW > 0 ? labelW + (hasWeather ? gap : 0) : 0) +
+      (iconW > 0 ? iconW + gap : 0) +
+      tempW +
+      (windW > 0 ? gap + windW : 0);
+
+    // Try 3 candidate placements (right, left, above) relative to the station dot
+    const dotPad = dotR + 3.5;
     const candidates = [
-      { tx: x + 5, ty: y },
-      { tx: x - 5 - tw, ty: y },
-      { tx: x - tw * 0.5, ty: y - 9 },
+      { bx: x + dotPad, by: y },
+      { bx: x - dotPad - badgeW, by: y },
+      { bx: x - badgeW * 0.5, by: y - dotR - 9 },
     ];
-    let chosen: { tx: number; ty: number; box: { x1: number; y1: number; x2: number; y2: number } } | null = null;
+
+    let chosen: {
+      bx: number;
+      by: number;
+      box: { x1: number; y1: number; x2: number; y2: number };
+    } | null = null;
     for (const c of candidates) {
-      const box = { x1: c.tx - 2, y1: c.ty - 6.5, x2: c.tx + tw + 2, y2: c.ty + 6.5 };
+      const box = {
+        x1: Math.min(x - dotR - 1, c.bx - 2),
+        y1: Math.min(y - dotR - 1, c.by - 7),
+        x2: Math.max(x + dotR + 1, c.bx + badgeW + 2),
+        y2: Math.max(y + dotR + 1, c.by + 7),
+      };
       if (box.x1 < 2 || box.x2 > proj.widthPx - 2 || box.y1 < 2 || box.y2 > proj.heightPx - 2) {
         continue;
       }
@@ -502,22 +765,80 @@ export function drawPlaceLabels(
     if (!chosen) continue;
     placed.push(chosen.box);
 
-    // Subtle town dot
-    ctx.fillStyle = isMajor ? "rgba(30, 41, 59, 0.72)" : "rgba(51, 65, 85, 0.55)";
+    // Draw population-scaled station dot
     ctx.beginPath();
-    ctx.arc(x, y, isMajor ? 2.0 : 1.5, 0, Math.PI * 2);
+    ctx.arc(x, y, isHovered ? dotR + 1.4 : dotR, 0, Math.PI * 2);
+    ctx.fillStyle = isHovered
+      ? "#2563eb"
+      : isMajor
+        ? "rgba(15, 23, 42, 0.85)"
+        : "rgba(51, 65, 85, 0.72)";
     ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = isHovered ? 1.8 : 1.25;
+    ctx.stroke();
 
-    // Light white halo for legibility over heavy West Coast rain wash
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.90)";
-    ctx.lineWidth = 3;
-    ctx.strokeText(place.name, chosen.tx, chosen.ty);
+    // Draw badge elements left-to-right: [label?] [icon?] [temp?] [wind?]
+    let curX = chosen.bx;
+    const cy = chosen.by;
 
-    ctx.fillStyle = isMajor ? "rgba(30, 41, 59, 0.88)" : "rgba(51, 65, 85, 0.78)";
-    ctx.fillText(place.name, chosen.tx, chosen.ty);
+    if (labelStr) {
+      ctx.font = labelFont;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(labelStr, curX, cy);
+      ctx.fillStyle = isHovered
+        ? "#1d4ed8"
+        : isMajor
+          ? "rgba(15, 23, 42, 0.92)"
+          : "rgba(51, 65, 85, 0.82)";
+      ctx.fillText(labelStr, curX, cy);
+      curX += labelW + (hasWeather ? gap : 0);
+    }
+
+    if (hasWeather) {
+      const iconKind = pickStationIcon(rain6HrMm, tcdcPct, isNight);
+      drawStationWeatherIcon(ctx, curX + 6, cy, iconKind);
+      curX += iconW + gap;
+
+      ctx.font = tempFont;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+      ctx.lineWidth = 3.2;
+      ctx.strokeText(tempStr, curX, cy);
+      ctx.fillStyle = isHovered ? "#1d4ed8" : "#0f172a";
+      ctx.fillText(tempStr, curX, cy);
+      curX += tempW;
+
+      if (showWindIcon && windVec) {
+        drawDirectionalWindIcon(ctx, curX + gap + 5, cy, windVec.fromDeg, windKmh, false);
+      }
+    }
+
+    rendered.push({
+      placeIdx,
+      x,
+      y,
+      r: Math.max(dotR + 4, 8),
+      prmslHpa,
+      u10Ms,
+      v10Ms,
+      rain6HrMm,
+      tmp2mC,
+      tcdcPct,
+    });
   }
 
   ctx.restore();
+  return rendered;
+}
+
+export interface PinBadgeData {
+  readonly tmp2mC: number;
+  readonly rain6HrMm: number;
+  readonly tcdcPct: number;
+  readonly u10Ms: number;
+  readonly v10Ms: number;
+  readonly validEpochSec: number | null;
 }
 
 export function drawPin(
@@ -526,6 +847,7 @@ export function drawPin(
   lon: number,
   lat: number,
   label?: string,
+  badge?: PinBadgeData | null,
 ) {
   const [x, y] = proj.project(lon, lat);
   ctx.save();
@@ -549,12 +871,49 @@ export function drawPin(
 
   if (label) {
     ctx.font = "600 11px system-ui, -apple-system, sans-serif";
-    const w = ctx.measureText(label).width + 10;
-    ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
-    ctx.fillRect(x + 10, y - 10, w, 20);
+    const labelW = ctx.measureText(label).width;
+    const hasTemp = Boolean(badge && Number.isFinite(badge.tmp2mC));
+    const tempStr = hasTemp ? `${Math.round(badge!.tmp2mC)}°` : "";
+    const tempW = hasTemp ? ctx.measureText(tempStr).width : 0;
+    const windVec =
+      badge && Number.isFinite(badge.u10Ms) && Number.isFinite(badge.v10Ms)
+        ? windFromUV(badge.u10Ms, badge.v10Ms)
+        : null;
+    const windKmh = windVec ? windVec.speedKnots * 1.852 : 0;
+    const showWind = hasTemp && windVec !== null && windKmh >= 20;
+    const extraW = hasTemp ? 5 + 12 + 4 + tempW + (showWind ? 13 : 0) : 0;
+    const pillW = labelW + 12 + extraW;
+    const pillX = x + 10;
+    const pillY = y - 10.5;
+    const pillH = 21;
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+    ctx.fill();
+
     ctx.fillStyle = "#ffffff";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, x + 15, y);
+    ctx.fillText(label, pillX + 6, y);
+
+    if (hasTemp && badge) {
+      let isNight = false;
+      if (badge.validEpochSec !== null) {
+        const wLon = lon < 0 ? lon + 360 : lon;
+        const solarHr = (((badge.validEpochSec / 3600 + wLon / 15) % 24) + 24) % 24;
+        isNight = solarHr < 6 || solarHr >= 20;
+      }
+      const iconKind = pickStationIcon(badge.rain6HrMm, badge.tcdcPct, isNight);
+      const iconCx = pillX + 6 + labelW + 5 + 6;
+      drawStationWeatherIcon(ctx, iconCx, y, iconKind);
+      ctx.font = "700 11px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#fde68a";
+      ctx.fillText(tempStr, iconCx + 10, y);
+
+      if (showWind && windVec) {
+        drawDirectionalWindIcon(ctx, iconCx + 10 + tempW + 7, y, windVec.fromDeg, windKmh, true);
+      }
+    }
   }
 
   ctx.restore();
