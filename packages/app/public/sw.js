@@ -1,5 +1,5 @@
-const SHELL_CACHE = "nz-weather-shell-v2";
-const FRAME_CACHE = "nz-weather-frames-v2";
+const SHELL_CACHE = "nz-weather-shell-v3";
+const FRAME_CACHE = "nz-weather-frames-v3";
 
 // Matches only our own weather manifest & binary frames (works at both / and /nz-weather/, across all regions)
 const WEATHER_MANIFEST_RE = /^(?:\/nz-weather)?\/data\/(?:(?:nz|au-east|au-west|sw-pacific|oceania)\/)?manifest\.json$/;
