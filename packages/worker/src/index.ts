@@ -659,7 +659,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.10" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.11" },
         capabilities: { tools: {} },
       },
     });
@@ -803,22 +803,6 @@ export default {
         return new Response(null, { status: 200, headers: buildDataHeaders(resolvedKey, meta) });
       }
 
-      const isImmutableBin =
-        key.endsWith(".bin") && !key.endsWith("manifest.json");
-      type EdgeCacheLike = {
-        match(req: Request): Promise<Response | undefined>;
-        put(req: Request, res: Response): Promise<void>;
-      };
-      const edgeCache = isImmutableBin
-        ? (globalThis as unknown as { caches?: { default?: EdgeCacheLike } }).caches?.default
-        : undefined;
-      const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : null;
-
-      if (edgeCache && cacheKey) {
-        const cached = await edgeCache.match(cacheKey);
-        if (cached) return cached;
-      }
-
       let obj = await env.WEATHER_BUCKET.get(key);
       let resolvedKey = key;
       if (!obj && key.startsWith("data/nz/")) {
@@ -834,15 +818,11 @@ export default {
         headers: buildDataHeaders(resolvedKey, obj),
         // Tell Cloudflare Workers (workerd) the R2 stream is already pre-compressed
         // so it does NOT double-gzip responses that carry Content-Encoding: gzip.
+        // Note: do NOT pass encodeBody:"manual" responses through caches.default —
+        // workerd's Cache API does not preserve the manual-encoding flag on cache hits.
         ...(obj.httpMetadata?.contentEncoding ? { encodeBody: "manual" } : {}),
       };
-      const res = new Response(obj.body ?? (await obj.arrayBuffer()), init);
-      if (edgeCache && cacheKey) {
-        const putPromise = edgeCache.put(cacheKey, res.clone());
-        if (ctx?.waitUntil) ctx.waitUntil(putPromise);
-        else await putPromise;
-      }
-      return res;
+      return new Response(obj.body ?? (await obj.arrayBuffer()), init);
     }
 
     // 2. Edge point forecast REST API: GET /api/point?lat=-41.29&lon=174.78&hour=6
