@@ -21,7 +21,7 @@ import {
   normalizeTcdcPct,
 } from "./normalize.ts";
 
-const PACKER_VERSION = "0.2.6";
+const PACKER_VERSION = "0.2.7";
 const BINARY_NAME = process.platform === "win32" ? "grib2-crop.exe" : "grib2-crop";
 const GRIB2_CROP_BIN = join(
   import.meta.dir,

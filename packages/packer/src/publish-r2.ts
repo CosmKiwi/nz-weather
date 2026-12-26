@@ -18,6 +18,11 @@ export interface R2PublishConfig {
   /** Default "gzip" so both browsers and Cloudflare Workers DecompressionStream("gzip") decode natively. */
   readonly encoding?: TransportEncoding;
   readonly concurrency?: number;
+  /**
+   * Optional count-based retention: keep the newest N `YYYYMMDDTHHZ/` runs per region
+   * (always protecting the active `manifest.runId` and never touching `manifest.json`).
+   */
+  readonly retainRuns?: number;
 }
 
 export interface ObjectWriter {
@@ -26,6 +31,74 @@ export interface ObjectWriter {
     data: Uint8Array | string,
     options: { type: string; contentEncoding?: string },
   ): Promise<void>;
+  list?(prefix: string): Promise<string[]>;
+  delete?(key: string): Promise<void>;
+}
+
+async function retryOp<T>(fn: () => Promise<T>, maxAttempts = 3, baseDelayMs = 250): Promise<T> {
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, baseDelayMs * 2 ** (attempt - 1)));
+    }
+  }
+  throw lastErr;
+}
+
+const RUN_ID_DIR_RE = /^\d{8}T\d{2}Z$/;
+
+/**
+ * Count-based R2 pruning: deletes only `YYYYMMDDTHHZ/*` prefixes older than the
+ * newest `retainRuns` cycles for a single region, always protecting `activeRunId`
+ * and never touching `manifest.json` or sibling region prefixes.
+ */
+export async function pruneOldR2Runs(
+  r2Prefix: string,
+  activeRunId: string,
+  retainRuns: number,
+  writer: ObjectWriter,
+): Promise<{ prunedRuns: string[]; deletedKeys: number }> {
+  if (!writer.list || !writer.delete || retainRuns < 1) {
+    return { prunedRuns: [], deletedKeys: 0 };
+  }
+  const prefixWithSlash = r2Prefix.endsWith("/") ? r2Prefix : `${r2Prefix}/`;
+  const allKeys = await writer.list(prefixWithSlash);
+
+  const keysByRun = new Map<string, string[]>();
+  for (const key of allKeys) {
+    if (!key.startsWith(prefixWithSlash)) continue;
+    const rel = key.slice(prefixWithSlash.length);
+    const slashIdx = rel.indexOf("/");
+    if (slashIdx <= 0) continue; // never touch top-level files like manifest.json
+    const runDir = rel.slice(0, slashIdx);
+    if (!RUN_ID_DIR_RE.test(runDir)) continue; // never touch sibling region prefixes (e.g. data/au-east/...)
+    const list = keysByRun.get(runDir) ?? [];
+    list.push(key);
+    keysByRun.set(runDir, list);
+  }
+
+  // ISO-8601 YYYYMMDDTHHZ sorts chronologically in descending lexicographic order
+  const sortedRuns = [...keysByRun.keys()].sort().reverse();
+  const keep = new Set<string>(sortedRuns.slice(0, Math.max(1, retainRuns)));
+  keep.add(activeRunId);
+
+  const prunedRuns: string[] = [];
+  let deletedKeys = 0;
+  for (const runDir of sortedRuns) {
+    if (keep.has(runDir)) continue;
+    const keys = keysByRun.get(runDir) ?? [];
+    for (const key of keys) {
+      await retryOp(() => writer.delete!(key));
+      deletedKeys += 1;
+    }
+    prunedRuns.push(runDir);
+  }
+
+  return { prunedRuns, deletedKeys };
 }
 
 export function readR2ConfigFromEnv(): R2PublishConfig {
@@ -91,6 +164,25 @@ export async function publishRunToR2(
         async write(key, data, options) {
           await client.write(key, data, options);
         },
+        async list(prefix) {
+          const keys: string[] = [];
+          let continuationToken: string | undefined;
+          while (true) {
+            const res = await client.list({
+              prefix,
+              ...(continuationToken ? { continuationToken } : {}),
+            });
+            for (const item of res.contents ?? []) {
+              if (item.key) keys.push(item.key);
+            }
+            if (!res.isTruncated || !res.nextContinuationToken) break;
+            continuationToken = res.nextContinuationToken;
+          }
+          return keys;
+        },
+        async delete(key) {
+          await client.delete(key);
+        },
       };
     })();
 
@@ -113,10 +205,12 @@ export async function publishRunToR2(
       const body = encodeTransportPayload(raw, encoding);
       const r2Key = `${r2Prefix}/${relPath}`;
 
-      await writer.write(r2Key, body, {
-        type: "application/octet-stream",
-        ...(encoding !== "identity" ? { contentEncoding: encoding } : {}),
-      });
+      await retryOp(() =>
+        writer.write(r2Key, body, {
+          type: "application/octet-stream",
+          ...(encoding !== "identity" ? { contentEncoding: encoding } : {}),
+        }),
+      );
       uploadedWireBytes.set(relPath, body.byteLength);
     }
   };
@@ -147,14 +241,32 @@ export async function publishRunToR2(
   };
 
   const manifestJson = JSON.stringify(updatedManifest, null, 2);
-  await writer.write(`data/${regionSlug}/manifest.json`, manifestJson, {
-    type: "application/json; charset=utf-8",
-  });
+  await retryOp(() =>
+    writer.write(`data/${regionSlug}/manifest.json`, manifestJson, {
+      type: "application/json; charset=utf-8",
+    }),
+  );
   if (isDefaultNz) {
     // Backwards-compatible default alias for v0.1/v0.2.1 clients
-    await writer.write("data/manifest.json", manifestJson, {
-      type: "application/json; charset=utf-8",
-    });
+    await retryOp(() =>
+      writer.write("data/manifest.json", manifestJson, {
+        type: "application/json; charset=utf-8",
+      }),
+    );
+  }
+
+  if (config.retainRuns !== undefined && config.retainRuns >= 1) {
+    const { prunedRuns, deletedKeys } = await pruneOldR2Runs(
+      r2Prefix,
+      updatedManifest.runId,
+      config.retainRuns,
+      writer,
+    );
+    if (deletedKeys > 0) {
+      console.log(
+        `[r2] Pruned ${prunedRuns.length} old run(s) (${deletedKeys} objects) under ${r2Prefix}/ (retained ${config.retainRuns})`,
+      );
+    }
   }
 
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);

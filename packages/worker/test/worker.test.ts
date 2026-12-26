@@ -537,4 +537,23 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(json.estimate.tmp2mC).toBeCloseTo(24.6, 1);
     expect(json.estimate.tcdcPct).toBe(35);
   });
+
+  test("GET /health?deep=1 reports per-region runId and staleness with no-store", async () => {
+    const env = createTestEnv();
+    const res = await worker.fetch(new Request("https://cosm.kiwi/nz-weather/health?deep=1"), env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const json = (await res.json()) as {
+      ok: boolean;
+      latestRunId: string | null;
+      stale: boolean;
+      anyStale: boolean;
+      regions: Record<string, { runId: string; stale: boolean } | null>;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.latestRunId).toBe("20261219T00Z");
+    expect(json.regions.nz?.runId).toBe("20261219T00Z");
+    expect(json.regions["au-east"]).toBeNull();
+    expect(json.anyStale).toBe(true);
+  });
 });

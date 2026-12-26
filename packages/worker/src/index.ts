@@ -359,7 +359,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.6" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.7" },
         capabilities: { tools: {} },
       },
     });
@@ -574,6 +574,58 @@ export default {
 
     // 5. Health / discovery
     if (path === "/health" || (path === "/" && !env.ASSETS)) {
+      if (path === "/health" && url.searchParams.get("deep") === "1") {
+        const slugs: readonly RegionSlug[] = [
+          "nz",
+          "au-east",
+          "au-west",
+          "sw-pacific",
+          "oceania",
+        ];
+        const nowMs = Date.now();
+        const entries = await Promise.all(
+          slugs.map(async (slug) => {
+            const m = await readManifest(env.WEATHER_BUCKET, slug);
+            if (!m) return [slug, null] as const;
+            const stale = nowMs > Date.parse(m.expiresAt);
+            return [
+              slug,
+              {
+                runId: m.runId,
+                issuedAt: m.issuedAt,
+                expiresAt: m.expiresAt,
+                frames: m.frames.length,
+                stale,
+              },
+            ] as const;
+          }),
+        );
+        const regions = Object.fromEntries(entries) as Record<
+          RegionSlug,
+          {
+            runId: string;
+            issuedAt: string;
+            expiresAt: string;
+            frames: number;
+            stale: boolean;
+          } | null
+        >;
+        const primary = regions.nz;
+        const anyStale = Object.values(regions).some((r) => r === null || r.stale);
+        return jsonResponse(
+          {
+            ok: Boolean(primary),
+            service: "@cosmkiwi/nz-weather-worker",
+            latestRunId: primary?.runId ?? null,
+            stale: primary?.stale ?? true,
+            anyStale,
+            regions,
+          },
+          primary ? 200 : 503,
+          { "Cache-Control": "no-store" },
+        );
+      }
+
       return jsonResponse({
         service: "@cosmkiwi/nz-weather-worker",
         endpoints: [
@@ -584,6 +636,7 @@ export default {
           "/llms.txt",
           "/llms-full.txt",
           "/health",
+          "/health?deep=1",
         ],
       });
     }

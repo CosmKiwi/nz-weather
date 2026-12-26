@@ -58,12 +58,12 @@
 
 ---
 
-## `v0.2.7` — Quality-of-Life & Operational Reliability (Next)
+## `v0.2.7` — Quality-of-Life & Operational Reliability (Shipped)
 
-- [ ] **Zero-Jitter Scheduled Ingest (GCP Cloud Run Job + Cloud Scheduler):** Package `grib2-crop` + `packages/packer` into a tiny container on GCP Cloud Run Jobs + Cloud Scheduler (`us-central1`, inside GCP's permanent Always-Free tier) reading NOAA's public GCS mirror over plain HTTPS `206` Range (`storage.googleapis.com/global-forecast-system`, zero GCP SDK; verify `f240` publish lag vs. S3/NOMADS with automatic fallback) for exact on-the-minute 6-hourly publishes. Once live, comment out `schedule:` in `ingest-gfs.yml` (keeping `workflow_dispatch:` as manual backup) so both never double-publish.
-- [ ] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention (safer than age-TTL during multi-day NOAA outages) pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId` and never touching `manifest.json` — keeping R2 permanently compact (~100 MB, well inside the 10 GB free tier).
-- [ ] **Packer Transient Retry & Backoff:** Add 3-attempt exponential backoff on HTTP `206` NOAA range fetches and R2 `PutObject` calls so a single network/5xx blip never aborts a 5-region ingest run.
-- [ ] **One-Tap Error Retry, Deep `/health` & Actions Maintenance:** Add a quick `Retry` button to the app's error chip (no full page reload needed), optional `/health?deep=1` returning `latestRunId` + `stale` for automated uptime/freshness monitoring, and bump GitHub Actions (`actions/checkout`, `actions/setup-node`, `actions/deploy-pages`) to clear Node 20 deprecation warnings.
+- [x] **Zero-Jitter Scheduled Ingest Kit (GCP Cloud Run Job + Cloud Scheduler):** Added multi-stage `deploy/gcp/Dockerfile` (`rust:1-slim` → `oven/bun:1-slim`), `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md` (`us-central1` Always-Free setup) reading NOAA's public GCS mirror over plain HTTPS `206` Range (`storage.googleapis.com/global-forecast-system`) with automatic S3 fallback.
+- [x] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention in `publish-r2.ts` pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId`, `manifest.json`, and sibling region prefixes.
+- [x] **Packer Transient Retry & Backoff:** 3-attempt exponential backoff on HTTP `206` NOAA range fetches, `.idx` probes, and R2 `PutObject`/`DeleteObject` calls.
+- [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting per-region `runId` + `stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
 
 ---
 

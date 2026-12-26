@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeCWX1, NZ_REGION, STANDARD_VARIABLES, type WeatherManifest } from "@cosmkiwi/nz-weather";
-import { publishRunToR2, type ObjectWriter } from "../src/publish-r2.ts";
+import { pruneOldR2Runs, publishRunToR2, type ObjectWriter } from "../src/publish-r2.ts";
 
 describe("publishRunToR2", () => {
   test("defaults to gzip, updates frame and bundle wireBytes/contentEncoding, and writes manifest last", async () => {
@@ -121,5 +121,42 @@ describe("publishRunToR2", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("pruneOldR2Runs keeps newest N runs + activeRunId, never deletes manifest.json or sibling regions", async () => {
+    const existingKeys = [
+      "data/manifest.json",
+      "data/nz/manifest.json",
+      "data/au-east/20261217T00Z/f006.bin",
+      "data/20261218T00Z/f006.bin",
+      "data/20261218T06Z/f006.bin",
+      "data/20261218T12Z/f006.bin",
+      "data/20261218T18Z/f006.bin",
+      "data/20261219T00Z/f006.bin",
+      "data/20261219T06Z/f006.bin",
+    ];
+    const deleted: string[] = [];
+    const writer: ObjectWriter = {
+      async write() {},
+      async list(prefix) {
+        return existingKeys.filter((k) => k.startsWith(prefix));
+      },
+      async delete(key) {
+        deleted.push(key);
+      },
+    };
+
+    const res = await pruneOldR2Runs("data", "20261218T00Z", 3, writer);
+    // Keep newest 3 (19T06Z, 19T00Z, 18T18Z) + explicitly protected activeRunId (18T00Z)
+    // Prune 18T12Z and 18T06Z only; never touch manifest.json or data/au-east/...
+    expect(res.prunedRuns.sort()).toEqual(["20261218T06Z", "20261218T12Z"]);
+    expect(deleted.sort()).toEqual([
+      "data/20261218T06Z/f006.bin",
+      "data/20261218T12Z/f006.bin",
+    ]);
+    expect(deleted).not.toContain("data/manifest.json");
+    expect(deleted).not.toContain("data/nz/manifest.json");
+    expect(deleted).not.toContain("data/au-east/20261217T00Z/f006.bin");
+    expect(deleted).not.toContain("data/20261218T00Z/f006.bin");
   });
 });

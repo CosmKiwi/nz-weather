@@ -1644,7 +1644,19 @@
   {:else}
   <main class="stage">
     {#if errorMsg}
-      <div class="error-banner">{errorMsg}</div>
+      <div class="error-banner" role="alert">
+        <span>{errorMsg}</span>
+        <button
+          type="button"
+          class="error-retry-btn"
+          onclick={() => {
+            errorMsg = null;
+            void switchRegion(activeRegion, true);
+          }}
+        >
+          Retry
+        </button>
+      </div>
     {/if}
 
     {#if manifest}
@@ -2588,12 +2600,32 @@
     top: 12px;
     left: 50%;
     transform: translateX(-50%);
-    z-index: 20;
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
     background: #991b1b;
     color: #fff;
-    padding: 8px 14px;
+    padding: 8px 12px;
     border-radius: 6px;
     font-size: 13px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  }
+
+  .error-retry-btn {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    border-radius: 4px;
+    padding: 3px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .error-retry-btn:hover {
+    background: rgba(255, 255, 255, 0.3);
   }
 
   .pin-panel {
