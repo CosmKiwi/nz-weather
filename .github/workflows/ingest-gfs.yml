@@ -1,11 +1,10 @@
 name: Ingest NOAA GFS 0.25deg -> R2
 
-# Runs 4x daily at +5h 15m after NOAA GFS 00Z/06Z/12Z/18Z cycle init (safely after f240 lands ~4h 40m).
-# Upgrade path for 2-5s per-hour latency: subscribe an AWS Lambda in us-east-1 to
-# arn:aws:sns:us-east-1:123901341784:NewGFSObject and invoke the same packer logic per hour.
+# Triggered 4x daily at 15 5,11,17,23 * * * UTC via Cloudflare Worker Cron Trigger
+# (packages/worker/wrangler.toml -> workflow_dispatch) to avoid GitHub Actions schedule jitter.
 on:
-  schedule:
-    - cron: "15 5,11,17,23 * * *"
+  # schedule:
+  #   - cron: "15 5,11,17,23 * * *"
   workflow_dispatch:
     inputs:
       max_hour:
@@ -48,5 +47,5 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           INGEST_MAX_HOUR: ${{ github.event.inputs.max_hour || '240' }}
           RETAIN_RUNS: "4"
-          GFS_SOURCE: "auto"
+          GFS_SOURCE: "s3"
         run: bun run scripts/ingest-all.ts
