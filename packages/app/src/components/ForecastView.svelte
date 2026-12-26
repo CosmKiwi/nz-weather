@@ -12,6 +12,7 @@
     type WeatherIconKind,
   } from "../time/forecast-cards.ts";
   import type { PointTimelineSample } from "../time/spells.ts";
+  import { timezoneForPin } from "../time/share-url.ts";
   import type { PinSample } from "../worker/protocol.ts";
 
   interface Props {
@@ -26,9 +27,11 @@
     region: RegionSlug;
     locating: boolean;
     locationError: string | null;
+    shareCopied: boolean;
     onSelectAddress: (addr: ResolvedAddress) => void;
     onMyLocation: () => void;
     onViewOnMap: (targetHour: number) => void;
+    onShareLink: (targetHour?: number, targetView?: "forecast" | "map") => void;
   }
 
   let {
@@ -43,14 +46,46 @@
     region,
     locating,
     locationError,
+    shareCopied,
     onSelectAddress,
     onMyLocation,
     onViewOnMap,
+    onShareLink,
   }: Props = $props();
+
+  const userTimeZone =
+    typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Pacific/Auckland";
+
+  let dualTimeLabel = $derived.by(() => {
+    const pinTz = timezoneForPin({ lon: pinLon, lat: pinLat }, region);
+    const now = new Date();
+    const fmt = (tz: string) =>
+      new Intl.DateTimeFormat("en-NZ", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZoneName: "short",
+      }).format(now);
+    const pinStr = fmt(pinTz);
+    const userStr = fmt(userTimeZone);
+    return pinStr === userStr ? null : `${pinStr} · Your time ${userStr}`;
+  });
 
   let cards = $derived(buildDailyForecastCards(samples, issuedAtMs, region, Date.now(), pinLat, pinLon));
   let activeCardIdx = $state<number>(0);
   let trackEl: HTMLDivElement | undefined = $state();
+  let copiedKey = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function triggerShare(key: string, targetHour?: number, targetView?: "forecast" | "map") {
+    onShareLink(targetHour, targetView);
+    copiedKey = key;
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copiedKey = null;
+    }, 1500);
+  }
 
   // High-contrast 5°C meteorological ramp so everyday NZ/AU/Pacific swings pop at a glance:
   // <=0°C indigo -> 5°C blue -> 10°C cyan -> 15°C green -> 20°C gold -> 25°C orange -> >=31°C red
@@ -297,6 +332,9 @@
             <div class="hero-head-row">
               <span class="hero-loc">{pinLabel}</span>
               <span class="now-pill">Now</span>
+              {#if dualTimeLabel}
+                <span class="tz-pill">{dualTimeLabel}</span>
+              {/if}
             </div>
             <div class="hero-metrics">
               {#if nowHero.tempC !== null}
@@ -312,13 +350,33 @@
               {/if}
             </div>
           </div>
-          <button
-            type="button"
-            class="hero-map-btn"
-            onclick={() => onViewOnMap(nowHero.targetHour)}
-          >
-            Live Map →
-          </button>
+          <div class="hero-actions">
+            <button
+              type="button"
+              class="hero-share-btn"
+              class:copied={copiedKey === "hero" || (shareCopied && copiedKey === null)}
+              onclick={() => triggerShare("hero", undefined, "forecast")}
+              title="Copy shareable link for {pinLabel}"
+              aria-label="Copy shareable link for {pinLabel}"
+            >
+              {#if copiedKey === "hero" || (shareCopied && copiedKey === null)}
+                <span>Copied ✓</span>
+              {:else}
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6.5 9.5a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1.1 1.1" />
+                  <path d="M9.5 6.5a3 3 0 0 0-4.24 0l-2 2a3 3 0 0 0 4.24 4.24l1.1-1.1" />
+                </svg>
+                <span>Share</span>
+              {/if}
+            </button>
+            <button
+              type="button"
+              class="hero-map-btn"
+              onclick={() => onViewOnMap(nowHero.targetHour)}
+            >
+              Live Map →
+            </button>
+          </div>
         </div>
         <div class="hero-note">
           {modelResLabel} GFS model grid estimate — not terrain-adjusted or official warnings.
@@ -562,13 +620,32 @@
             <span class="card-totals">
               {card.totalRainMm >= 0.2 ? `Total ${card.totalRainMm} mm` : "Dry day"} · max {card.maxWindKmh} km/h
             </span>
-            <button
-              type="button"
-              class="map-jump-btn"
-              onclick={() => onViewOnMap(card.mapJumpHour)}
-            >
-              View on Map →
-            </button>
+            <div class="card-foot-actions">
+              <button
+                type="button"
+                class="card-share-btn"
+                class:copied={copiedKey === card.dateKey}
+                onclick={() => triggerShare(card.dateKey, card.mapJumpHour, "map")}
+                title="Copy shareable link for {pinLabel} ({card.title})"
+                aria-label="Copy shareable link for {pinLabel} ({card.title})"
+              >
+                {#if copiedKey === card.dateKey}
+                  <span>Copied ✓</span>
+                {:else}
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6.5 9.5a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1.1 1.1" />
+                    <path d="M9.5 6.5a3 3 0 0 0-4.24 0l-2 2a3 3 0 0 0 4.24 4.24l1.1-1.1" />
+                  </svg>
+                {/if}
+              </button>
+              <button
+                type="button"
+                class="map-jump-btn"
+                onclick={() => onViewOnMap(card.mapJumpHour)}
+              >
+                View on Map →
+              </button>
+            </div>
           </footer>
         </article>
       {/each}
@@ -719,6 +796,45 @@
 
   .dot-sep {
     color: #475569;
+  }
+
+  .hero-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .hero-share-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(30, 41, 59, 0.9);
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .hero-share-btn:hover {
+    background: #334155;
+    color: #ffffff;
+  }
+
+  .hero-share-btn.copied {
+    background: rgba(22, 163, 74, 0.25);
+    border-color: rgba(74, 222, 128, 0.55);
+    color: #86efac;
+  }
+
+  .tz-pill {
+    font-size: 10.5px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
   }
 
   .hero-map-btn {
@@ -1172,6 +1288,42 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .card-foot-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .card-share-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: rgba(30, 41, 59, 0.9);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .card-share-btn:hover {
+    background: #334155;
+    border-color: #60a5fa;
+    color: #ffffff;
+  }
+
+  .card-share-btn.copied {
+    background: rgba(22, 163, 74, 0.25);
+    border-color: rgba(74, 222, 128, 0.55);
+    color: #86efac;
+  }
+
   .map-jump-btn {
     background: rgba(37, 99, 235, 0.2);
     color: #93c5fd;
@@ -1199,7 +1351,46 @@
       display: none;
     }
 
-    .hero-map-btn {
+    .hero-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .hero-share-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(30, 41, 59, 0.9);
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .hero-share-btn:hover {
+    background: #334155;
+    color: #ffffff;
+  }
+
+  .hero-share-btn.copied {
+    background: rgba(22, 163, 74, 0.25);
+    border-color: rgba(74, 222, 128, 0.55);
+    color: #86efac;
+  }
+
+  .tz-pill {
+    font-size: 10.5px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hero-map-btn {
       display: none;
     }
 

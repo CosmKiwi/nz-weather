@@ -56,6 +56,151 @@ export interface Env {
   readonly GITHUB_REPO?: string;
 }
 
+const SHARE_PLACES: Readonly<Record<string, { readonly name: string; readonly lat: number; readonly lon: number }>> = {
+  AKL: { name: "Auckland", lat: -36.85, lon: 174.76 },
+  WLG: { name: "Wellington", lat: -41.29, lon: 174.78 },
+  CHC: { name: "Christchurch", lat: -43.54, lon: 172.63 },
+  DUD: { name: "Dunedin", lat: -45.89, lon: 170.49 },
+  HLZ: { name: "Hamilton", lat: -37.78, lon: 175.29 },
+  TRG: { name: "Tauranga", lat: -37.7, lon: 176.15 },
+  ZQN: { name: "Queenstown", lat: -45.02, lon: 168.73 },
+  IVC: { name: "Invercargill", lat: -46.41, lon: 168.37 },
+  NSN: { name: "Nelson", lat: -41.29, lon: 173.25 },
+  NPE: { name: "Napier", lat: -39.49, lon: 176.93 },
+  NPL: { name: "New Plymouth", lat: -39.06, lon: 174.07 },
+  PMR: { name: "Palmerston North", lat: -40.35, lon: 175.61 },
+  ROT: { name: "Rotorua", lat: -38.13, lon: 176.25 },
+  GIS: { name: "Gisborne", lat: -38.66, lon: 178.02 },
+  WRE: { name: "Whangarei", lat: -35.73, lon: 174.32 },
+  GMN: { name: "Greymouth", lat: -42.47, lon: 171.22 },
+  CHT: { name: "Waitangi (Chatham Islands)", lat: -44.03, lon: 183.65 },
+  SYD: { name: "Sydney", lat: -33.87, lon: 151.21 },
+  MEL: { name: "Melbourne", lat: -37.82, lon: 144.97 },
+  BNE: { name: "Brisbane", lat: -27.45, lon: 153.03 },
+  PER: { name: "Perth", lat: -31.95, lon: 115.84 },
+  ADL: { name: "Adelaide", lat: -34.93, lon: 138.6 },
+  HBA: { name: "Hobart", lat: -42.85, lon: 147.3 },
+  DRW: { name: "Darwin", lat: -12.43, lon: 130.85 },
+  CBR: { name: "Canberra", lat: -35.28, lon: 149.13 },
+  OOL: { name: "Gold Coast", lat: -28.08, lon: 153.45 },
+  CNS: { name: "Cairns", lat: -16.89, lon: 145.76 },
+  SUV: { name: "Suva", lat: -18.13, lon: 178.44 },
+  NOU: { name: "Nouméa", lat: -22.26, lon: 166.44 },
+  VLI: { name: "Port Vila", lat: -17.73, lon: 168.32 },
+  APW: { name: "Apia", lat: -13.84, lon: 188.23 },
+  TBU: { name: "Nuku'alofa", lat: -21.14, lon: 184.78 },
+  RAR: { name: "Avarua", lat: -21.2, lon: 200.21 },
+};
+
+const COMPASS_16 = [
+  "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+] as const;
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function rewriteShareOgHtml(html: string, reqUrl: URL, bucket: R2BucketLike): Promise<string> {
+  const placeCode = reqUrl.searchParams.get("place")?.trim().toUpperCase() ?? "";
+  const rawLabel = reqUrl.searchParams.get("label")?.trim().slice(0, 48) ?? "";
+  const latRaw = reqUrl.searchParams.get("lat");
+  const lonRaw = reqUrl.searchParams.get("lon");
+
+  const known = SHARE_PLACES[placeCode];
+  let locationName = known?.name ?? "";
+  let lat = known?.lat ?? Number.NaN;
+  let lon = known?.lon ?? Number.NaN;
+
+  if (!known && latRaw && lonRaw) {
+    const pLat = Number(latRaw);
+    const pLon = Number(lonRaw);
+    if (Number.isFinite(pLat) && Number.isFinite(pLon)) {
+      lat = pLat;
+      lon = pLon;
+      locationName =
+        rawLabel ||
+        `${Math.abs(pLat).toFixed(2)}°${pLat < 0 ? "S" : "N"}, ${Math.abs(pLon).toFixed(2)}°${pLon >= 0 ? "E" : "W"}`;
+    }
+  } else if (!locationName && rawLabel) {
+    locationName = rawLabel;
+  }
+  if (!locationName) return html;
+
+  const tParam = reqUrl.searchParams.get("t")?.trim() ?? "";
+  const tMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})Z$/i.exec(tParam);
+  const timeSuffix = tMatch ? ` (${tParam})` : "";
+  const title = escapeHtmlAttr(`${locationName} Forecast${timeSuffix} — NZ Weather`);
+
+  // Enrich og:description with live point forecast stats from R2 (graceful fallback on any miss)
+  let rawDesc = `Live 10-day NOAA GFS forecast for ${locationName}${timeSuffix} — 60 FPS interactive synoptic map & daily cards.`;
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    try {
+      const regionParam = reqUrl.searchParams.get("region");
+      const regionSlug: RegionSlug =
+        (regionParam && getRegionProfile(regionParam)?.slug) ||
+        detectRegionForCoordinate(lon, lat)?.slug ||
+        "nz";
+      let targetHour = 6;
+      const manifest = await readManifest(bucket, regionSlug);
+      if (manifest) {
+        const issuedMs = Date.parse(manifest.issuedAt);
+        const targetMs = tMatch
+          ? Date.UTC(
+              Number(tMatch[1]),
+              Number(tMatch[2]) - 1,
+              Number(tMatch[3]),
+              Number(tMatch[4]),
+            )
+          : Date.now();
+        targetHour = Math.max(0, Math.round((targetMs - issuedMs) / 3600_000));
+      }
+      const pt = await queryPointForecast(bucket, lat, lon, targetHour, regionParam);
+      if ("data" in pt && pt.data) {
+        const est = pt.data.estimate as {
+          prmslHpa?: number | null;
+          windSpeedKnots?: number | null;
+          windFromDeg?: number | null;
+          rain6HrMm?: number | null;
+          tmp2mC?: number | null;
+        };
+        const parts: string[] = [];
+        if (typeof est.tmp2mC === "number") parts.push(`${Math.round(est.tmp2mC)}°C`);
+        if (typeof est.windSpeedKnots === "number") {
+          const kmh = Math.round(est.windSpeedKnots * 1.852);
+          const dir =
+            typeof est.windFromDeg === "number"
+              ? ` ${COMPASS_16[Math.round((((est.windFromDeg % 360) + 360) % 360) / 22.5) % 16]}`
+              : "";
+          parts.push(`${kmh} km/h${dir}`);
+        }
+        if (typeof est.rain6HrMm === "number") parts.push(`${est.rain6HrMm.toFixed(1)} mm/6h`);
+        if (typeof est.prmslHpa === "number") parts.push(`${Math.round(est.prmslHpa)} hPa`);
+        if (parts.length > 0) {
+          rawDesc = `${locationName}${timeSuffix}: ${parts.join(" · ")} — Live 60 FPS synoptic map & 10-day GFS forecast.`;
+        }
+      }
+    } catch {
+      // Keep default description on transient R2 error
+    }
+  }
+
+  const desc = escapeHtmlAttr(rawDesc);
+  const ogUrl = escapeHtmlAttr(reqUrl.toString());
+
+  return html
+    .replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`)
+    .replace(/(<meta\s+property="og:url"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${ogUrl}${b}`)
+    .replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${title}${b}`)
+    .replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${desc}${b}`)
+    .replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${title}${b}`)
+    .replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${desc}${b}`);
+}
+
 export const CRON_STATUS_KEY = "data/_cron_status.json";
 
 export interface CronDispatchStatus {
@@ -474,7 +619,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.8" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.9" },
         capabilities: { tools: {} },
       },
     });
@@ -769,7 +914,26 @@ export default {
     // 6. Serve Svelte 5 PWA static assets (with /nz-weather prefix already stripped)
     if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
       const assetUrl = new URL(`${path}${url.search}`, url.origin);
-      return env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+      const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+      const hasShareParams =
+        (path === "/" || path === "/index.html") &&
+        request.method === "GET" &&
+        (url.searchParams.has("place") ||
+          (url.searchParams.has("lat") && url.searchParams.has("lon")));
+      if (
+        hasShareParams &&
+        assetRes.status === 200 &&
+        assetRes.headers.get("Content-Type")?.includes("text/html")
+      ) {
+        const html = await assetRes.text();
+        const rewritten = await rewriteShareOgHtml(html, url, env.WEATHER_BUCKET);
+        const headers = new Headers(assetRes.headers);
+        headers.delete("Content-Length");
+        headers.delete("Content-Encoding");
+        headers.delete("ETag");
+        return new Response(rewritten, { status: 200, headers });
+      }
+      return assetRes;
     }
 
     return jsonResponse({ error: "Not found" }, 404);

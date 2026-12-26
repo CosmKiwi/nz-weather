@@ -616,4 +616,39 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(parsedFail.ok).toBe(false);
     expect(parsedFail.httpStatus).toBe(401);
   });
+
+  test("rewrites Open Graph title/description for shared ?place=MEL&t=... links", async () => {
+    const sampleHtml = [
+      "<!doctype html><html><head>",
+      '<meta property="og:url" content="https://cosm.kiwi/nz-weather/" />',
+      '<meta property="og:title" content="NZ Weather — Live 60 FPS New Zealand Forecast" />',
+      '<meta property="og:description" content="Default desc" />',
+      '<meta name="twitter:title" content="NZ Weather — Live 60 FPS New Zealand Forecast" />',
+      '<meta name="twitter:description" content="Default desc" />',
+      "<title>NZ Weather — Live 60 FPS New Zealand Forecast</title>",
+      "</head><body></body></html>",
+    ].join("");
+    const env = {
+      ...createTestEnv(),
+      ASSETS: {
+        async fetch() {
+          return new Response(sampleHtml, {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          });
+        },
+      },
+    };
+
+    const res = await worker.fetch(
+      new Request("https://cosm.kiwi/nz-weather/?place=WLG&t=2026-12-19T06Z&view=map"),
+      env,
+    );
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<title>Wellington Forecast (2026-12-19T06Z) — NZ Weather</title>");
+    expect(html).toContain('property="og:title" content="Wellington Forecast (2026-12-19T06Z) — NZ Weather"');
+    expect(html).toContain("Wellington (2026-12-19T06Z):");
+    expect(html).toContain("1012 hPa");
+  });
 });

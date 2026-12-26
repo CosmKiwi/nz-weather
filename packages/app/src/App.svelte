@@ -38,6 +38,12 @@
     utcMsToNzParts,
     type ForecastWindow,
   } from "./time/parse-forecast-time.ts";
+  import {
+    buildShareUrl,
+    parseShareUrl,
+    resolveSharedHourFloat,
+    timezoneForPin,
+  } from "./time/share-url.ts";
   import type { PointTimelineSample } from "./time/spells.ts";
   import type {
     IsolinePayload,
@@ -107,26 +113,34 @@
   ];
 
   const savedPrefs = loadLayerPrefs();
+  const sharedParams =
+    typeof window !== "undefined" ? parseShareUrl(window.location.search) : null;
+  let pendingSharedEpochMs: number | null = sharedParams?.targetEpochMs ?? null;
+
   const initialRegion: RegionSlug =
-    savedPrefs.region === "nz" ||
+    sharedParams?.region ??
+    (savedPrefs.region === "nz" ||
     savedPrefs.region === "au-east" ||
     savedPrefs.region === "au-west" ||
     savedPrefs.region === "sw-pacific" ||
     savedPrefs.region === "oceania"
       ? savedPrefs.region
-      : "oceania";
+      : "oceania");
 
   let viewMode = $state<"forecast" | "map">(
-    savedPrefs.viewMode === "forecast" || savedPrefs.viewMode === "map"
-      ? savedPrefs.viewMode
-      : initialMobile
-        ? "forecast"
-        : "map",
+    sharedParams?.viewMode ??
+      (savedPrefs.viewMode === "forecast" || savedPrefs.viewMode === "map"
+        ? savedPrefs.viewMode
+        : initialMobile
+          ? "forecast"
+          : "map"),
   );
   let activeRegion = $state<RegionSlug>(initialRegion);
   let locating = $state<boolean>(false);
   let locationError = $state<string | null>(null);
   let geoPrompted = $state<boolean>(savedPrefs.geoPrompted ?? false);
+  let shareCopied = $state<boolean>(false);
+  let shareCopiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   let showRain = $state<boolean>(savedPrefs.showRain ?? true);
   let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
@@ -165,7 +179,7 @@
       ? savedPrefs.pin
       : null;
   let pin = $state<{ lon: number; lat: number; label: string } | null>(
-    savedPin ?? DEFAULT_REGION_PINS[initialRegion],
+    sharedParams?.pin ?? savedPin ?? DEFAULT_REGION_PINS[initialRegion],
   );
   let pinSample = $state<PinSample | null>(null);
   let timelineSamples = $state<readonly PointTimelineSample[]>([]);
@@ -362,24 +376,37 @@
     `${(manifest?.source.resolutionDeg ?? 0.25).toFixed(2)}°`,
   );
 
+  const userTimeZone =
+    typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Pacific/Auckland";
+
   let validTimeLabel = $derived.by(() => {
     if (!manifest) return "—";
     const validMs = Date.parse(manifest.issuedAt) + hourFloat * 3600 * 1000;
     const dt = new Date(validMs);
+    const pinTz = timezoneForPin(pin, activeRegion);
     const dayStr = new Intl.DateTimeFormat("en-NZ", {
-      timeZone: "Pacific/Auckland",
+      timeZone: pinTz,
       weekday: "short",
       day: "numeric",
       month: "short",
     }).format(dt);
     const timeStr = new Intl.DateTimeFormat("en-NZ", {
-      timeZone: "Pacific/Auckland",
+      timeZone: pinTz,
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
       timeZoneName: "short",
     }).format(dt);
-    return `${dayStr} · ${timeStr}`;
+    const userTimeStr = new Intl.DateTimeFormat("en-NZ", {
+      timeZone: userTimeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZoneName: "short",
+    }).format(dt);
+    return userTimeStr !== timeStr
+      ? `${dayStr} · ${timeStr} (${userTimeStr})`
+      : `${dayStr} · ${timeStr}`;
   });
 
   let pinWind = $derived.by(() => {
@@ -583,6 +610,37 @@
     timelineSamples = [];
     requestCompute();
     redrawCanvas();
+  }
+
+  async function copyShareLink(targetHourOverride?: number, viewOverride?: "forecast" | "map") {
+    const targetPin = pin ?? DEFAULT_REGION_PINS[activeRegion];
+    const targetView = viewOverride ?? viewMode;
+    const h = targetHourOverride ?? hourFloat;
+    const validEpochMs = manifest ? Date.parse(manifest.issuedAt) + h * 3600 * 1000 : null;
+    const shareUrl = buildShareUrl({
+      baseUrl: `${window.location.origin}${window.location.pathname}`,
+      pin: targetPin,
+      viewMode: targetView,
+      activeRegion,
+      validEpochMs,
+    });
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = shareUrl;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    shareCopied = true;
+    if (shareCopiedTimer) clearTimeout(shareCopiedTimer);
+    shareCopiedTimer = setTimeout(() => {
+      shareCopied = false;
+    }, 1500);
   }
 
   function stationWeatherIcon(st: RenderedStation): WeatherIconKind {
@@ -1331,12 +1389,25 @@
         redrawCanvas();
         if (m.frames.length > 0) {
           const lastH = m.frames[m.frames.length - 1]!.hour;
-          hourFloat = getNowHourFloat({
+          const minH = Math.max(3, m.frames[0]!.hour);
+          const nowH = getNowHourFloat({
             issuedAtMs: Date.parse(m.issuedAt),
-            minHour: Math.max(3, m.frames[0]!.hour),
+            minHour: minH,
             maxHour: lastH,
             totalMaxHour: lastH,
           });
+          if (pendingSharedEpochMs !== null) {
+            hourFloat = resolveSharedHourFloat(
+              pendingSharedEpochMs,
+              Date.parse(m.issuedAt),
+              minH,
+              lastH,
+              nowH,
+            );
+            pendingSharedEpochMs = null;
+          } else {
+            hourFloat = nowH;
+          }
         }
 
         const w = new Worker(new URL("./worker/spatial.worker.ts", import.meta.url), {
@@ -1461,8 +1532,8 @@
           trace: isTraceEnabled(),
         } satisfies WorkerRequest);
 
-        // Gently request browser location once on first visit (when no pin is saved yet)
-        if (!savedPin && !geoPrompted) {
+        // Gently request browser location once on first visit (when no pin is saved or shared via URL)
+        if (!savedPin && !sharedParams?.pin && !geoPrompted) {
           handleMyLocation(true);
         }
 
@@ -1637,9 +1708,11 @@
       region={activeRegion}
       {locating}
       {locationError}
+      {shareCopied}
       onSelectAddress={handleAddressSelect}
       onMyLocation={() => handleMyLocation(false)}
       onViewOnMap={handleViewOnMap}
+      onShareLink={(targetHour, targetView) => void copyShareLink(targetHour, targetView)}
     />
   {:else}
   <main class="stage">
@@ -1882,31 +1955,51 @@
               </div>
               <div class="readout-head-copy">
                 <div class="readout-title">
-                  <span class="readout-place-row">
-                    <span>{pin.label}</span>
-                    <button
-                      type="button"
-                      class="unpin-btn"
-                      onclick={unpinLocation}
-                      title="Unpin {pin.label}"
-                      aria-label="Unpin {pin.label}"
-                    >
-                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-                        <path d="M4 4l8 8M12 4l-8 8" />
-                      </svg>
-                    </button>
-                  </span>
+                  <span class="readout-place-name">{pin.label}</span>
                   {#if Number.isFinite(pinSample.tmp2mC)}
                     <strong class="readout-temp-big">{Math.round(pinSample.tmp2mC)}°C</strong>
                   {/if}
                 </div>
-                <div class="readout-sub">
-                  {#if Number.isFinite(pinSample.tcdcPct)}
-                    <span>{Math.round(pinSample.tcdcPct)}% cloud</span>
-                  {/if}
-                  {#if pinActiveCard && pinActiveCard.highC !== null && pinActiveCard.lowC !== null}
-                    <span>· {pinActiveCard.shortLabel} {pinActiveCard.highC}°/{pinActiveCard.lowC}°</span>
-                  {/if}
+                <div class="readout-sub-row">
+                  <div class="readout-sub">
+                    {#if Number.isFinite(pinSample.tcdcPct)}
+                      <span>{Math.round(pinSample.tcdcPct)}% cloud</span>
+                    {/if}
+                    {#if pinActiveCard && pinActiveCard.highC !== null && pinActiveCard.lowC !== null}
+                      <span>· {pinActiveCard.shortLabel} {pinActiveCard.highC}°/{pinActiveCard.lowC}°</span>
+                    {/if}
+                  </div>
+                  <div class="readout-actions">
+                    <button
+                      type="button"
+                      class="readout-act-btn"
+                      class:copied={shareCopied}
+                      onclick={() => void copyShareLink()}
+                      title={shareCopied ? "Link copied!" : `Copy shareable link for ${pin.label}`}
+                      aria-label={`Copy shareable link for ${pin.label}`}
+                    >
+                      {#if shareCopied}
+                        <span>Copied ✓</span>
+                      {:else}
+                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M6.5 9.5a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1.1 1.1" />
+                          <path d="M9.5 6.5a3 3 0 0 0-4.24 0l-2 2a3 3 0 0 0 4.24 4.24l1.1-1.1" />
+                        </svg>
+                        <span>Share</span>
+                      {/if}
+                    </button>
+                    <button
+                      type="button"
+                      class="readout-act-btn unpin"
+                      onclick={unpinLocation}
+                      title="Unpin {pin.label}"
+                      aria-label="Unpin {pin.label}"
+                    >
+                      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2073,8 +2166,21 @@
     {/if}
 
     <div class="legal-bar">
-      <span>
-        © 2026 <a href="https://github.com/CosmKiwi/nz-weather" target="_blank" rel="noopener noreferrer">CosmKiwi</a> (MIT) · <span class="app-ver">v{APP_VERSION}</span>
+      <span class="legal-brand">
+        © 2026 <a href="https://cosm.kiwi" target="_blank" rel="noopener noreferrer">CosmKiwi</a>
+        <a
+          class="gh-link"
+          href="https://github.com/CosmKiwi/nz-weather"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="CosmKiwi/nz-weather on GitHub"
+          aria-label="CosmKiwi/nz-weather on GitHub"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+          </svg>
+        </a>
+        (MIT) · <span class="app-ver">v{APP_VERSION}</span>
       </span>
       <span class="sep desktop-only">·</span>
       <span class="desktop-only">Weather: NOAA/NCEP GFS {modelResLabel} (Public Domain) — model grid estimate, not official warnings</span>
@@ -2788,6 +2894,24 @@
     text-underline-offset: 2px;
   }
 
+  .legal-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .legal-bar a.gh-link {
+    display: inline-flex;
+    align-items: center;
+    color: #94a3b8;
+    text-decoration: none;
+    margin: 0 1px;
+  }
+
+  .legal-bar a.gh-link:hover {
+    color: #f8fafc;
+  }
+
   .legal-bar .sep {
     color: #475569;
   }
@@ -3120,31 +3244,65 @@
     border-color: rgba(248, 113, 113, 0.5);
   }
 
-  .readout-place-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
+  .readout-place-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .unpin-btn {
+  .readout-sub-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .readout-actions {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    padding: 0;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: #94a3b8;
-    cursor: pointer;
+    gap: 4px;
     flex-shrink: 0;
   }
 
-  .unpin-btn:hover {
-    background: rgba(248, 113, 113, 0.16);
-    color: #f87171;
+  .readout-act-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(30, 41, 59, 0.9);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .readout-act-btn:hover {
+    background: #334155;
+    border-color: #60a5fa;
+    color: #ffffff;
+  }
+
+  .readout-act-btn.copied {
+    background: rgba(22, 163, 74, 0.25);
+    border-color: rgba(74, 222, 128, 0.55);
+    color: #86efac;
+  }
+
+  .readout-act-btn.unpin {
+    width: 24px;
+    padding: 0;
+  }
+
+  .readout-act-btn.unpin:hover {
+    background: rgba(248, 113, 113, 0.2);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fca5a5;
   }
 
   .loc-pill-name {

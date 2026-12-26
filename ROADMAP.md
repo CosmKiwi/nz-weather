@@ -64,6 +64,7 @@
 - [x] **Provider-Neutral GCP Cloud Run Job Fallback (`v0.2.7`):** Added multi-stage `deploy/gcp/Dockerfile`, `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md`, plus NOAA GCS mirror + S3 fallback (`--source auto|gcs|s3`) and 3-attempt exponential backoff retries.
 - [x] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention in `publish-r2.ts` pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId`, `manifest.json`, and sibling region prefixes.
 - [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting `cronStatus` + per-region `runId`/`stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
+- [x] **Shareable Forecast Links, Dual Local Time & Dynamic OG Cards (`v0.2.9`):** Rollover-safe `?place=MEL&t=2026-12-26T06Z&view=map` and `?lat=...&lon=...&label=...` share links from the Map pinned card, Forecast header, and every daily Forecast card; dual timezone display when pinned location differs from user locale; dynamic edge-rewritten Open Graph meta tags in `packages/worker`; and `cosm.kiwi` + GitHub footer links.
 
 ---
 
