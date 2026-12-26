@@ -617,14 +617,16 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(parsedFail.httpStatus).toBe(401);
   });
 
-  test("rewrites Open Graph title/description for shared ?place=MEL&t=... links", async () => {
+  test("rewrites Open Graph title/description/image with live weather stats for shared ?place=WLG&t=... links", async () => {
     const sampleHtml = [
       "<!doctype html><html><head>",
       '<meta property="og:url" content="https://cosm.kiwi/nz-weather/" />',
       '<meta property="og:title" content="NZ Weather — Live 60 FPS New Zealand Forecast" />',
       '<meta property="og:description" content="Default desc" />',
+      '<meta property="og:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg" />',
       '<meta name="twitter:title" content="NZ Weather — Live 60 FPS New Zealand Forecast" />',
       '<meta name="twitter:description" content="Default desc" />',
+      '<meta name="twitter:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg" />',
       "<title>NZ Weather — Live 60 FPS New Zealand Forecast</title>",
       "</head><body></body></html>",
     ].join("");
@@ -645,10 +647,14 @@ describe("nz-weather Cloudflare Worker", () => {
       env,
     );
     expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300, must-revalidate");
     const html = await res.text();
-    expect(html).toContain("<title>Wellington Forecast (2026-12-19T06Z) — NZ Weather</title>");
-    expect(html).toContain('property="og:title" content="Wellington Forecast (2026-12-19T06Z) — NZ Weather"');
+    // Live weather stats (including km/h wind!) right in og:title + rain og-preview.jpg
     expect(html).toContain("Wellington (2026-12-19T06Z):");
+    expect(html).toContain('property="og:title" content="Wellington (2026-12-19T06Z):');
+    expect(html).toContain("km/h");
     expect(html).toContain("1012 hPa");
+    expect(html).toContain('property="og:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg"');
+    expect(html).toContain('name="twitter:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg"');
   });
 });
