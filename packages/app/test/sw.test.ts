@@ -120,7 +120,7 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
     const notFoundReq = new Request("https://weather.cosm.kiwi/data/20261219T06Z/f003.bin");
     const res = await harness.dispatchFetch(notFoundReq).responsePromise!;
     expect(res.status).toBe(404);
-    expect(harness.getOrCreateCache("nz-weather-frames-v2").putCalls).toHaveLength(0);
+    expect(harness.getOrCreateCache("nz-weather-frames-v3").putCalls).toHaveLength(0);
   });
 
   test("prunes old GFS runId keys from FRAME_CACHE when a new manifest.json arrives", async () => {
@@ -131,7 +131,7 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
       }),
     );
 
-    const frameCache = harness.getOrCreateCache("nz-weather-frames-v2");
+    const frameCache = harness.getOrCreateCache("nz-weather-frames-v3");
     await frameCache.put(
       new Request("https://weather.cosm.kiwi/data/20261219T06Z/f000.bin"),
       new Response("old", { status: 200 }),
@@ -157,7 +157,7 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
       }),
     );
 
-    const frameCache = harness.getOrCreateCache("nz-weather-frames-v2");
+    const frameCache = harness.getOrCreateCache("nz-weather-frames-v3");
     await frameCache.put(
       new Request("https://weather.cosm.kiwi/nz-weather/data/20261219T06Z/f000.bin"),
       new Response("old", { status: 200 }),
@@ -204,7 +204,7 @@ describe("Service Worker (sw.js) guards and cache eviction", () => {
       });
     });
 
-    const shellCache = harness.getOrCreateCache("nz-weather-shell-v2");
+    const shellCache = harness.getOrCreateCache("nz-weather-shell-v3");
     const navUrl = "https://weather.cosm.kiwi/nz-weather/";
     await shellCache.put(
       new Request(navUrl),
