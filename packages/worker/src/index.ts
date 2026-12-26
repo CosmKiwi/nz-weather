@@ -134,10 +134,11 @@ async function rewriteShareOgHtml(html: string, reqUrl: URL, bucket: R2BucketLik
   const tParam = reqUrl.searchParams.get("t")?.trim() ?? "";
   const tMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})Z$/i.exec(tParam);
   const timeSuffix = tMatch ? ` (${tParam})` : "";
-  const title = escapeHtmlAttr(`${locationName} Forecast${timeSuffix} — NZ Weather`);
-
-  // Enrich og:description with live point forecast stats from R2 (graceful fallback on any miss)
+  let rawTitle = `${locationName} Forecast${timeSuffix} — NZ Weather`;
   let rawDesc = `Live 10-day NOAA GFS forecast for ${locationName}${timeSuffix} — 60 FPS interactive synoptic map & daily cards.`;
+  let ogImageUrl = "https://cosm.kiwi/nz-weather/og-preview.jpg";
+
+  // Enrich og:title, og:description & weather-mood og:image with live point forecast from R2
   if (Number.isFinite(lat) && Number.isFinite(lon)) {
     try {
       const regionParam = reqUrl.searchParams.get("region");
@@ -163,42 +164,81 @@ async function rewriteShareOgHtml(html: string, reqUrl: URL, bucket: R2BucketLik
       if ("data" in pt && pt.data) {
         const est = pt.data.estimate as {
           prmslHpa?: number | null;
-          windSpeedKnots?: number | null;
+          windKnots?: number | null;
           windFromDeg?: number | null;
           rain6HrMm?: number | null;
           tmp2mC?: number | null;
+          tcdcPct?: number | null;
         };
-        const parts: string[] = [];
-        if (typeof est.tmp2mC === "number") parts.push(`${Math.round(est.tmp2mC)}°C`);
-        if (typeof est.windSpeedKnots === "number") {
-          const kmh = Math.round(est.windSpeedKnots * 1.852);
+        const windKmh =
+          typeof est.windKnots === "number" ? Math.round(est.windKnots * 1.852) : null;
+        const tmpC = typeof est.tmp2mC === "number" ? est.tmp2mC : null;
+        const rain6 = typeof est.rain6HrMm === "number" ? est.rain6HrMm : null;
+        const tcdc = typeof est.tcdcPct === "number" ? est.tcdcPct : null;
+
+        // Pick dynamic Cosm Kiwi weather-mood OG image (zero WASM, 0 ms extra CPU)
+        if (windKmh !== null && windKmh >= 40) {
+          ogImageUrl = "https://cosm.kiwi/nz-weather/og/og-wind.jpg";
+        } else if (tmpC !== null && tmpC <= 2) {
+          ogImageUrl = "https://cosm.kiwi/nz-weather/og/og-snow.jpg";
+        } else if (rain6 !== null && rain6 >= 0.2) {
+          ogImageUrl = "https://cosm.kiwi/nz-weather/og-preview.jpg";
+        } else if (tcdc !== null && tcdc < 35) {
+          ogImageUrl = "https://cosm.kiwi/nz-weather/og/og-sunny.jpg";
+        } else {
+          ogImageUrl = "https://cosm.kiwi/nz-weather/og/og-cloudy.jpg";
+        }
+
+        const headlineParts: string[] = [];
+        const descParts: string[] = [];
+        if (tmpC !== null) {
+          const s = `${Math.round(tmpC)}°C`;
+          headlineParts.push(s);
+          descParts.push(s);
+        }
+        if (windKmh !== null) {
           const dir =
             typeof est.windFromDeg === "number"
               ? ` ${COMPASS_16[Math.round((((est.windFromDeg % 360) + 360) % 360) / 22.5) % 16]}`
               : "";
-          parts.push(`${kmh} km/h${dir}`);
+          const s = `${windKmh} km/h${dir}`;
+          headlineParts.push(s);
+          descParts.push(s);
         }
-        if (typeof est.rain6HrMm === "number") parts.push(`${est.rain6HrMm.toFixed(1)} mm/6h`);
-        if (typeof est.prmslHpa === "number") parts.push(`${Math.round(est.prmslHpa)} hPa`);
-        if (parts.length > 0) {
-          rawDesc = `${locationName}${timeSuffix}: ${parts.join(" · ")} — Live 60 FPS synoptic map & 10-day GFS forecast.`;
+        if (rain6 !== null) {
+          const s = `${rain6.toFixed(1)} mm/6h`;
+          if (rain6 >= 0.2) headlineParts.push(s);
+          descParts.push(s);
+        }
+        if (typeof est.prmslHpa === "number") {
+          const s = `${Math.round(est.prmslHpa)} hPa`;
+          if (headlineParts.length < 3) headlineParts.push(s);
+          descParts.push(s);
+        }
+        if (headlineParts.length > 0) {
+          rawTitle = `${locationName}${timeSuffix}: ${headlineParts.join(" · ")} — NZ Weather`;
+          rawDesc = `${locationName}${timeSuffix}: ${descParts.join(" · ")} — Live 60 FPS synoptic map & 10-day GFS forecast.`;
         }
       }
     } catch {
-      // Keep default description on transient R2 error
+      // Keep default title, description & og-preview.jpg on transient R2 error
     }
   }
 
+  const title = escapeHtmlAttr(rawTitle);
   const desc = escapeHtmlAttr(rawDesc);
   const ogUrl = escapeHtmlAttr(reqUrl.toString());
+  const ogImg = escapeHtmlAttr(ogImageUrl);
 
   return html
     .replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`)
     .replace(/(<meta\s+property="og:url"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${ogUrl}${b}`)
     .replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${title}${b}`)
     .replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${desc}${b}`)
+    .replace(/(<meta\s+property="og:image"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${ogImg}${b}`)
     .replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${title}${b}`)
-    .replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${desc}${b}`);
+    .replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${desc}${b}`)
+    .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*(")/, (_, a: string, b: string) => `${a}${ogImg}${b}`);
 }
 
 export const CRON_STATUS_KEY = "data/_cron_status.json";
@@ -619,7 +659,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.9" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.10" },
         capabilities: { tools: {} },
       },
     });
@@ -711,7 +751,11 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx?: { waitUntil(p: Promise<unknown>): void },
+  ): Promise<Response> {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -759,6 +803,22 @@ export default {
         return new Response(null, { status: 200, headers: buildDataHeaders(resolvedKey, meta) });
       }
 
+      const isImmutableBin =
+        key.endsWith(".bin") && !key.endsWith("manifest.json");
+      type EdgeCacheLike = {
+        match(req: Request): Promise<Response | undefined>;
+        put(req: Request, res: Response): Promise<void>;
+      };
+      const edgeCache = isImmutableBin
+        ? (globalThis as unknown as { caches?: { default?: EdgeCacheLike } }).caches?.default
+        : undefined;
+      const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : null;
+
+      if (edgeCache && cacheKey) {
+        const cached = await edgeCache.match(cacheKey);
+        if (cached) return cached;
+      }
+
       let obj = await env.WEATHER_BUCKET.get(key);
       let resolvedKey = key;
       if (!obj && key.startsWith("data/nz/")) {
@@ -776,7 +836,13 @@ export default {
         // so it does NOT double-gzip responses that carry Content-Encoding: gzip.
         ...(obj.httpMetadata?.contentEncoding ? { encodeBody: "manual" } : {}),
       };
-      return new Response(obj.body ?? (await obj.arrayBuffer()), init);
+      const res = new Response(obj.body ?? (await obj.arrayBuffer()), init);
+      if (edgeCache && cacheKey) {
+        const putPromise = edgeCache.put(cacheKey, res.clone());
+        if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+        else await putPromise;
+      }
+      return res;
     }
 
     // 2. Edge point forecast REST API: GET /api/point?lat=-41.29&lon=174.78&hour=6
@@ -931,6 +997,7 @@ export default {
         headers.delete("Content-Length");
         headers.delete("Content-Encoding");
         headers.delete("ETag");
+        headers.set("Cache-Control", "public, max-age=300, must-revalidate");
         return new Response(rewritten, { status: 200, headers });
       }
       return assetRes;
