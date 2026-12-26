@@ -8,7 +8,13 @@ import {
   STANDARD_VARIABLES,
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
-import worker, { type R2BucketLike, type R2ObjectLike, type R2ObjectMetaLike } from "../src/index.ts";
+import worker, {
+  CRON_STATUS_KEY,
+  dispatchGfsIngest,
+  type R2BucketLike,
+  type R2ObjectLike,
+  type R2ObjectMetaLike,
+} from "../src/index.ts";
 
 interface MockEntry {
   data: Uint8Array;
@@ -58,6 +64,18 @@ function makeMockBucket(objects: Record<string, MockEntry>): R2BucketLike & {
         async text() {
           return new TextDecoder().decode(hit.data);
         },
+      };
+    },
+    async put(key: string, value: string | ArrayBuffer | Uint8Array, options) {
+      const bytes =
+        typeof value === "string"
+          ? new TextEncoder().encode(value)
+          : value instanceof Uint8Array
+            ? value
+            : new Uint8Array(value);
+      objects[key] = {
+        data: bytes,
+        contentType: options?.httpMetadata?.contentType,
       };
     },
   };
@@ -555,5 +573,47 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(json.regions.nz?.runId).toBe("20261219T00Z");
     expect(json.regions["au-east"]).toBeNull();
     expect(json.anyStale).toBe(true);
+  });
+
+  test("dispatchGfsIngest persists _cron_status.json, surfaces in /health?deep=1, and throws on non-2xx", async () => {
+    const env = { ...createTestEnv(), GITHUB_DISPATCH_TOKEN: "ghp_test_token" };
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const okFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      seen.push({ url, auth: headers.get("Authorization") });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    const okStatus = await dispatchGfsIngest(env, "15 5,11,17,23 * * *", okFetch);
+    expect(okStatus.ok).toBe(true);
+    expect(okStatus.httpStatus).toBe(204);
+    expect(seen[0]?.url).toBe(
+      "https://api.github.com/repos/CosmKiwi/nz-weather/actions/workflows/ingest-gfs.yml/dispatches",
+    );
+    expect(seen[0]?.auth).toBe("Bearer ghp_test_token");
+
+    // Surfaces inside GET /health?deep=1
+    const healthRes = await worker.fetch(
+      new Request("https://cosm.kiwi/nz-weather/health?deep=1"),
+      env,
+    );
+    const healthJson = (await healthRes.json()) as {
+      cronStatus: { ok: boolean; httpStatus: number } | null;
+    };
+    expect(healthJson.cronStatus?.ok).toBe(true);
+    expect(healthJson.cronStatus?.httpStatus).toBe(204);
+
+    // 401 (expired PAT) persists failure status and throws so Cloudflare marks Cron red
+    const failFetch = (async () =>
+      new Response("Bad credentials", { status: 401 })) as unknown as typeof fetch;
+    await expect(dispatchGfsIngest(env, "15 5,11,17,23 * * *", failFetch)).rejects.toThrow(
+      /HTTP 401/,
+    );
+    const stored = await env.WEATHER_BUCKET.get(CRON_STATUS_KEY);
+    expect(stored).not.toBeNull();
+    const parsedFail = JSON.parse(await stored!.text()) as { ok: boolean; httpStatus: number };
+    expect(parsedFail.ok).toBe(false);
+    expect(parsedFail.httpStatus).toBe(401);
   });
 });

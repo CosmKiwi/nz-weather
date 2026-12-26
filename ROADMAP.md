@@ -58,12 +58,12 @@
 
 ---
 
-## `v0.2.7` — Quality-of-Life & Operational Reliability (Shipped)
+## `v0.2.7` & `v0.2.8` — Operational Reliability & Zero-Jitter Cron Dispatch (Shipped)
 
-- [x] **Zero-Jitter Scheduled Ingest Kit (GCP Cloud Run Job + Cloud Scheduler):** Added multi-stage `deploy/gcp/Dockerfile` (`rust:1-slim` → `oven/bun:1-slim`), `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md` (`us-central1` Always-Free setup) reading NOAA's public GCS mirror over plain HTTPS `206` Range (`storage.googleapis.com/global-forecast-system`) with automatic S3 fallback.
+- [x] **Cloudflare Cron Trigger → GitHub Actions `workflow_dispatch` (`v0.2.8`):** Separated scheduling from execution — `[triggers] crons = ["15 5,11,17,23 * * *"]` + `[observability] enabled = true` in `packages/worker/wrangler.toml` fires `ingest-gfs.yml` on the exact minute (`GFS_SOURCE=s3`, ~1m 32s for all 5 regions), persists `data/_cron_status.json` to R2 (surfaced in `GET /health?deep=1`), and throws on non-2xx so Cloudflare Cron Events flags failures red.
+- [x] **Provider-Neutral GCP Cloud Run Job Fallback (`v0.2.7`):** Added multi-stage `deploy/gcp/Dockerfile`, `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md`, plus NOAA GCS mirror + S3 fallback (`--source auto|gcs|s3`) and 3-attempt exponential backoff retries.
 - [x] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention in `publish-r2.ts` pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId`, `manifest.json`, and sibling region prefixes.
-- [x] **Packer Transient Retry & Backoff:** 3-attempt exponential backoff on HTTP `206` NOAA range fetches, `.idx` probes, and R2 `PutObject`/`DeleteObject` calls.
-- [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting per-region `runId` + `stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
+- [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting `cronStatus` + per-region `runId`/`stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
 
 ---
 

@@ -36,6 +36,11 @@ export interface R2BucketLike {
     key: string,
     options?: { range?: { offset?: number; length?: number } },
   ): Promise<R2ObjectLike | null>;
+  put?(
+    key: string,
+    value: string | ArrayBuffer | Uint8Array,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
 }
 
 export interface AssetsFetcherLike {
@@ -45,6 +50,116 @@ export interface AssetsFetcherLike {
 export interface Env {
   readonly WEATHER_BUCKET: R2BucketLike;
   readonly ASSETS?: AssetsFetcherLike;
+  /** Fine-grained GitHub PAT (Actions: Read & Write scoped to CosmKiwi/nz-weather) for Cron dispatch. */
+  readonly GITHUB_DISPATCH_TOKEN?: string;
+  /** Optional override for target repo (`owner/repo`, default `CosmKiwi/nz-weather`). */
+  readonly GITHUB_REPO?: string;
+}
+
+export const CRON_STATUS_KEY = "data/_cron_status.json";
+
+export interface CronDispatchStatus {
+  readonly lastTriggeredAt: string;
+  readonly cron: string;
+  readonly httpStatus: number | null;
+  readonly ok: boolean;
+  readonly error: string | null;
+}
+
+/**
+ * Fires GitHub Actions `ingest-gfs.yml` via `workflow_dispatch`, persists a
+ * lightweight heartbeat to `data/_cron_status.json` in R2, and throws on
+ * non-2xx so Cloudflare's Cron Events history marks failures red.
+ */
+export async function dispatchGfsIngest(
+  env: Env,
+  cron: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<CronDispatchStatus> {
+  const lastTriggeredAt = new Date().toISOString();
+  const token = env.GITHUB_DISPATCH_TOKEN?.trim();
+  const repo = env.GITHUB_REPO?.trim() || "CosmKiwi/nz-weather";
+
+  const writeStatus = async (status: CronDispatchStatus) => {
+    if (!env.WEATHER_BUCKET.put) return;
+    try {
+      await env.WEATHER_BUCKET.put(CRON_STATUS_KEY, JSON.stringify(status, null, 2), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+    } catch (err) {
+      console.error("[cron] Failed to persist _cron_status.json to R2", err);
+    }
+  };
+
+  if (!token) {
+    const status: CronDispatchStatus = {
+      lastTriggeredAt,
+      cron,
+      httpStatus: null,
+      ok: false,
+      error: "Missing GITHUB_DISPATCH_TOKEN secret",
+    };
+    await writeStatus(status);
+    console.error("[cron] Dispatch skipped:", status);
+    throw new Error(status.error!);
+  }
+
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/ingest-gfs.yml/dispatches`;
+  let httpStatus: number | null = null;
+  try {
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "nz-weather-worker",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({
+        ref: "main",
+        inputs: { max_hour: "240" },
+      }),
+    });
+    httpStatus = res.status;
+    if (!res.ok) {
+      const bodyText = (await res.text().catch(() => "")).slice(0, 300);
+      const status: CronDispatchStatus = {
+        lastTriggeredAt,
+        cron,
+        httpStatus,
+        ok: false,
+        error: `GitHub dispatch failed (HTTP ${httpStatus})${bodyText ? `: ${bodyText}` : ""}`,
+      };
+      await writeStatus(status);
+      console.error("[cron] GitHub workflow_dispatch failed:", status);
+      throw new Error(status.error!);
+    }
+
+    const status: CronDispatchStatus = {
+      lastTriggeredAt,
+      cron,
+      httpStatus,
+      ok: true,
+      error: null,
+    };
+    await writeStatus(status);
+    console.log("[cron] GitHub workflow_dispatch triggered:", status);
+    return status;
+  } catch (err) {
+    if (httpStatus !== null) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const status: CronDispatchStatus = {
+      lastTriggeredAt,
+      cron,
+      httpStatus: null,
+      ok: false,
+      error: message,
+    };
+    await writeStatus(status);
+    console.error("[cron] GitHub workflow_dispatch threw:", status);
+    throw err;
+  }
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -359,7 +474,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.7" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.2.8" },
         capabilities: { tools: {} },
       },
     });
@@ -612,6 +727,15 @@ export default {
         >;
         const primary = regions.nz;
         const anyStale = Object.values(regions).some((r) => r === null || r.stale);
+        let cronStatus: CronDispatchStatus | null = null;
+        try {
+          const cronObj = await env.WEATHER_BUCKET.get(CRON_STATUS_KEY);
+          if (cronObj) {
+            cronStatus = JSON.parse(await cronObj.text()) as CronDispatchStatus;
+          }
+        } catch {
+          // Ignore malformed cron status blob
+        }
         return jsonResponse(
           {
             ok: Boolean(primary),
@@ -619,6 +743,7 @@ export default {
             latestRunId: primary?.runId ?? null,
             stale: primary?.stale ?? true,
             anyStale,
+            cronStatus,
             regions,
           },
           primary ? 200 : 503,
@@ -648,5 +773,13 @@ export default {
     }
 
     return jsonResponse({ error: "Not found" }, 404);
+  },
+
+  async scheduled(
+    controller: { readonly cron: string },
+    env: Env,
+    _ctx?: { waitUntil(p: Promise<unknown>): void },
+  ): Promise<void> {
+    await dispatchGfsIngest(env, controller.cron);
   },
 };
