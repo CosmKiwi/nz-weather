@@ -67,11 +67,22 @@ describe("Share URL codec & timezone helpers", () => {
     expect(formatUtcHourToken(targetMs)).toBe("2026-12-31T02Z");
   });
 
-  test("timezoneForPin picks appropriate local IANA timezone across Oceania", () => {
+  test("timezoneForPin uses Natural Earth 10m polygons accurately across Oceania (incl. Chatham & Date Line)", () => {
+    expect(timezoneForPin({ lon: 151.21, lat: -33.87 }, "au-east")).toBe("Australia/Sydney");
     expect(timezoneForPin({ lon: 144.97, lat: -37.82 }, "au-east")).toBe("Australia/Sydney");
     expect(timezoneForPin({ lon: 153.03, lat: -27.45 }, "au-east")).toBe("Australia/Brisbane");
     expect(timezoneForPin({ lon: 138.6, lat: -34.93 }, "au-east")).toBe("Australia/Adelaide");
+    expect(timezoneForPin({ lon: 137.21, lat: -35.8 }, "au-east")).toBe("Australia/Adelaide"); // Kangaroo Island coastal check
     expect(timezoneForPin({ lon: 115.84, lat: -31.95 }, "au-west")).toBe("Australia/Perth");
+    expect(timezoneForPin({ lon: 130.85, lat: -12.43 }, "au-west")).toBe("Australia/Darwin");
+    expect(timezoneForPin({ lon: 130.84, lat: -12.46 }, "au-west")).toBe("Australia/Darwin"); // Darwin Harbour coastal check
     expect(timezoneForPin({ lon: 174.78, lat: -41.29 }, "oceania")).toBe("Pacific/Auckland");
+    expect(timezoneForPin({ lon: 183.65, lat: -44.03 }, "nz")).toBe("Pacific/Chatham");
+    expect(timezoneForPin({ lon: -176.35, lat: -44.03 }, "nz")).toBe("Pacific/Chatham");
+    expect(timezoneForPin({ lon: 166.44, lat: -22.26 }, "sw-pacific")).toBe("Pacific/Noumea");
+    expect(timezoneForPin({ lon: 178.44, lat: -18.13 }, "sw-pacific")).toBe("Pacific/Fiji");
+    expect(timezoneForPin({ lon: 184.78, lat: -21.14 }, "sw-pacific")).toBe("Pacific/Tongatapu");
+    expect(timezoneForPin({ lon: 189.29, lat: -14.28 }, "sw-pacific")).toBe("Pacific/Pago_Pago");
+    expect(timezoneForPin({ lon: 200.21, lat: -21.2 }, "sw-pacific")).toBe("Pacific/Rarotonga");
   });
 });

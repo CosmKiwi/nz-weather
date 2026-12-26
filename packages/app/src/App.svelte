@@ -3,6 +3,7 @@
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/anz-address-svelte";
   import {
     detectRegionForCoordinate,
+    getRegionProfile,
     windFromUV,
     type RegionSlug,
     type WeatherManifest,
@@ -893,7 +894,22 @@
     activeRegion = nextRegion;
     errorMsg = null;
     if (!keepCurrentPin) {
-      pin = DEFAULT_REGION_PINS[nextRegion];
+      if (pin) {
+        const nextProfile = getRegionProfile(nextRegion);
+        if (nextProfile) {
+          const g = nextProfile.grid;
+          const wLon = pin.lon < 0 ? pin.lon + 360 : pin.lon;
+          const lonMax = g.lonMin + (g.width - 1) * g.dx;
+          const latMax = g.latMin + (g.height - 1) * g.dy;
+          const inBounds =
+            wLon >= g.lonMin && wLon <= lonMax && pin.lat >= g.latMin && pin.lat <= latMax;
+          if (!inBounds) {
+            pin = DEFAULT_REGION_PINS[nextRegion];
+          }
+        }
+      } else if (viewMode === "forecast") {
+        pin = DEFAULT_REGION_PINS[nextRegion];
+      }
     }
     viewport = null;
     loadedHours = [];
@@ -2233,9 +2249,9 @@
                 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
               </li>
               <li>
-                <strong>Basemap Coastline &amp; Place Labels:</strong> Made with
+                <strong>Basemap Coastline, Places &amp; Time Zones:</strong> Made with
                 <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
-                1:10m Land &amp; Populated Places (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
+                1:10m Land, Populated Places &amp; Time Zones (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
               </li>
             </ul>
           </section>

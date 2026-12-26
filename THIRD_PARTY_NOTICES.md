@@ -13,10 +13,10 @@ It incorporates or consumes the following third-party open data and open-source 
    - **License:** Public Domain (U.S. Government work)
    - **Usage:** Numerical weather prediction grids (`PRMSL`, `UGRD`, `VGRD`, `APCP`, `TMP`, `TCDC`) cropped and quantized into `CWX1` frames.
 
-2. **Natural Earth 1:10m Land & Populated Places**
+2. **Natural Earth 1:10m Land, Populated Places & Time Zones**
    - **Source:** https://www.naturalearthdata.com/
    - **License:** Public Domain (CC0)
-   - **Usage:** Offline-compiled NZ, Chatham Islands, and Australia coastlines and zoom-tiered place labels in `packages/app`.
+   - **Usage:** Offline-compiled NZ, Chatham Islands, Australia, and SW Pacific coastlines, zoom-tiered place stations, and timezone polygons in `packages/app`.
 
 3. **LINZ Data Service (via `@cosmkiwi/anz-address-svelte`)**
    - **Source:** Land Information New Zealand (LINZ) NZ Street Address dataset
