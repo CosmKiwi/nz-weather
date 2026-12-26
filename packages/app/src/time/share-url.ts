@@ -1,5 +1,6 @@
 import { detectRegionForCoordinate, type RegionSlug } from "@cosmkiwi/nz-weather";
 import { NZ_TASMAN_PLACES } from "../map/places.ts";
+import { lookupOceaniaTimezone } from "./timezones.ts";
 
 export interface SharedPin {
   readonly lon: number;
@@ -194,17 +195,16 @@ export function timezoneForPin(
   pin: { readonly lon: number; readonly lat: number } | null,
   activeRegion: RegionSlug,
 ): string {
+  if (pin) {
+    const exact = lookupOceaniaTimezone(pin.lon, pin.lat);
+    if (exact) return exact;
+  }
   const slug =
     pin && activeRegion === "oceania"
       ? (detectRegionForCoordinate(pin.lon, pin.lat)?.slug ?? "nz")
       : activeRegion;
   if (slug === "au-west") return "Australia/Perth";
-  if (slug === "au-east") {
-    // Distinguish Melbourne/Sydney (AEDT/AEST) vs Brisbane (AEST no-DST) vs Adelaide (ACDT)
-    if (pin && pin.lon < 141) return "Australia/Adelaide";
-    if (pin && pin.lat > -28.2) return "Australia/Brisbane";
-    return "Australia/Sydney";
-  }
+  if (slug === "au-east") return "Australia/Sydney";
   if (slug === "sw-pacific") return "Pacific/Fiji";
   return "Pacific/Auckland";
 }
