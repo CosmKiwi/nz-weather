@@ -58,17 +58,19 @@
 
 ---
 
-## `v0.2.7` & `v0.2.8` — Operational Reliability & Zero-Jitter Cron Dispatch (Shipped)
+## `v0.2.7` – `v0.2.12` — Operational Reliability, Share Links & Dynamic OG Cards (Shipped)
 
 - [x] **Cloudflare Cron Trigger → GitHub Actions `workflow_dispatch` (`v0.2.8`):** Separated scheduling from execution — `[triggers] crons = ["15 5,11,17,23 * * *"]` + `[observability] enabled = true` in `packages/worker/wrangler.toml` fires `ingest-gfs.yml` on the exact minute (`GFS_SOURCE=s3`, ~1m 32s for all 5 regions), persists `data/_cron_status.json` to R2 (surfaced in `GET /health?deep=1`), and throws on non-2xx so Cloudflare Cron Events flags failures red.
 - [x] **Provider-Neutral GCP Cloud Run Job Fallback (`v0.2.7`):** Added multi-stage `deploy/gcp/Dockerfile`, `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md`, plus NOAA GCS mirror + S3 fallback (`--source auto|gcs|s3`) and 3-attempt exponential backoff retries.
 - [x] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention in `publish-r2.ts` pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId`, `manifest.json`, and sibling region prefixes.
 - [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting `cronStatus` + per-region `runId`/`stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
-- [x] **Shareable Forecast Links, Dual Local Time & Dynamic OG Cards (`v0.2.9`):** Rollover-safe `?place=MEL&t=2026-12-26T06Z&view=map` and `?lat=...&lon=...&label=...` share links from the Map pinned card, Forecast header, and every daily Forecast card; dual timezone display when pinned location differs from user locale; dynamic edge-rewritten Open Graph meta tags in `packages/worker`; and `cosm.kiwi` + GitHub footer links.
+- [x] **Shareable Forecast Links, Dual Local Time & Dynamic Weather-Mood OG Cards (`v0.2.9`–`v0.2.12`):** Rollover-safe `?place=MEL&t=2026-12-26T06Z&view=map` and `?lat=...&lon=...&label=...` share links from the Map pinned card, Forecast header, and every daily Forecast card; Natural Earth 1:10m Oceania timezone polygons (`cosmkiwi-spatial-core`) with dual local time display; edge-rewritten Open Graph `og:title` live weather stats + dynamic Cosm Kiwi weather-mood `og:image` (`og-sunny`, `og-wind`, `og-cloudy`, `og-snow`, `og-preview`); `cosm.kiwi` + GitHub footer links; and Service Worker `v3` cache eviction.
 
 ---
 
 ## `v0.3.x+` — Multi-Model, Low-Latency & Spatial Intelligence
+
+- [ ] **Self-Healing Service Worker Frame Cache:** When the app catches a `CWX1` frame decode error (or when the user taps `Retry` on the error banner), automatically evict the affected region's entries from `FRAME_CACHE` (`CacheStorage`) and re-fetch fresh from the network — preserving instant offline loads while guaranteeing one-tap recovery if a corrupted payload ever lands in client cache.
 
 - [ ] **Multi-Model Ingestion (ECMWF Open Data / ICON):** Leverage `grib`'s already-enabled `wasm-default` (`rust-aec` CCSDS + `hayro-jpeg2000`) to ingest ECMWF IFS 0.25° alongside NOAA GFS.
 - [ ] **Sub-10-Second Per-Hour Ingest:** AWS Lambda in `us-east-1` subscribed to NOAA's public GFS SNS topic (`NewGFSObject`) publishing each forecast hour incrementally within 2–5 seconds of arrival.
