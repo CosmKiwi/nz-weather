@@ -1,6 +1,6 @@
 {
   "name": "@cosmkiwi/nz-weather-app",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,9 @@
   "dependencies": {
     "@cosmkiwi/anz-address-svelte": "^0.4.4",
     "@cosmkiwi/edge-spatial-wasm": "^0.3.1",
-    "@cosmkiwi/nz-weather": "workspace:*"
+    "@cosmkiwi/nz-weather": "workspace:*",
+    "@tanstack/charts": "^1.6.1",
+    "@tanstack/svelte-table": "^9.3.8"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

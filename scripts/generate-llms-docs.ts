@@ -70,7 +70,7 @@ function buildLlmsTxt(version: string): string {
 | :--- | :--- | :--- |
 | Decode \`CWX1\` frames / 6-hr precip / wind vectors | \`@cosmkiwi/nz-weather\` (\`packages/core\`) | Zero runtime dependencies; TypeScript ESM (\`decodeCWX1\`, \`encodeCWX1\`, \`combinePrecip6Hr\`, \`windFromUV\`). |
 | Point forecast from any app or script | Edge Worker \`GET /api/point?lat=&lon=&hour=\` | Zero client download; antimeridian-safe bilinear interpolation over 0.25° GFS grid. |
-| NZ hydro & river catchment rainfall | Edge Worker \`GET /api/catchments\` | Area-weighted 0.25° GFS rainfall & temperature across 35 NZ hydro storage & flood river basins (\`?group=hydro\\|river\\|all\`, \`?sort=h24\\|h72\\|h120\\|h240\\|name\`, \`?id=pukaki\`). |
+| NZ hydro & river catchment rainfall | Edge Worker \`GET /api/catchments\` | Area-weighted 0.25° GFS rainfall & temperature across 66 NZ hydro storage & flood river basins (\`?group=hydro\\|river\\|all\`, \`?sort=h24\\|h72\\|h120\\|h240\\|name\`, \`?id=pukaki\`). |
 | AI agent / LLM tool calls | Edge Worker \`POST /mcp\` (JSON-RPC 2.0) | Tools: \`nz_weather_manifest\`, \`nz_weather_point_forecast\`, \`nz_weather_catchment_forecast\`. |
 | Interactive 60 FPS synoptic map + street pin | \`packages/app\` (Svelte 5 PWA) | Canvas2D + Web Worker (\`@cosmkiwi/edge-spatial-wasm/web\`, \`verticesF32\`) + \`@cosmkiwi/anz-address-svelte\`. |
 | Pack NOAA GFS 0.25° runs & publish to R2 | \`@cosmkiwi/nz-weather-pack\` (\`bun run pack:run\`) | Pure-Rust \`grib2-crop\` (\`grib 0.21.1\` \`wasm-default\`, zero C deps) + parallel HTTP 206 Range fetches. |

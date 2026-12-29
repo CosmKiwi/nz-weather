@@ -112,23 +112,54 @@ const CATCHMENT_SPECS: readonly CatchmentSpec[] = [
   { kind: "rec2-upstream", id: "coleridge", name: "Lake Coleridge", region: "Canterbury", group: "hydro", outletHydroId: 381655, searchBbox: [171.22, -43.42, 171.65, -43.15] },
   { kind: "rec2-upstream", id: "cobb", name: "Cobb", region: "Tasman", group: "hydro", outletHydroId: 276819, searchBbox: [172.48, -41.18, 172.76, -40.98] },
 
-  // --- Key Flood / Civic River Basins ---
+  // --- Key Flood / Civic River Basins (all 47 major sea-draining rivers >= 1,000 km2 + Hutt) ---
+  { kind: "large", id: "wairoa-northland", name: "Northern Wairoa", region: "Northland", group: "river", objectId: 5 },
+  { kind: "large", id: "piako", name: "Piako", region: "Waikato / Hauraki", group: "river", objectId: 8 },
+  { kind: "large", id: "waihou", name: "Waihou", region: "Waikato / Hauraki", group: "river", objectId: 7 },
+  { kind: "large", id: "kaituna", name: "Kaituna", region: "Bay of Plenty", group: "river", objectId: 12 },
+  { kind: "large", id: "whakatane", name: "Whakatāne", region: "Bay of Plenty", group: "river", objectId: 17 },
+  { kind: "large", id: "waioeka", name: "Waioeka", region: "Bay of Plenty", group: "river", objectId: 90 },
+  { kind: "large", id: "motu", name: "Motu", region: "Bay of Plenty / Gisborne", group: "river", objectId: 14 },
+  { kind: "large", id: "waiapu", name: "Waiapu", region: "Gisborne / East Cape", group: "river", objectId: 13 },
+  { kind: "large", id: "waipaoa", name: "Waipaoa (Gisborne)", region: "Gisborne", group: "river", objectId: 22 },
   { kind: "large", id: "wairoa-hb", name: "Wairoa (Hawke's Bay)", region: "Hawke's Bay", group: "river", objectId: 24 },
-  { kind: "large", id: "hutt", name: "Hutt", region: "Wellington", group: "river", objectId: 40 },
-  { kind: "large", id: "waimakariri", name: "Waimakariri", region: "Canterbury", group: "river", objectId: 84 },
-  { kind: "large", id: "buller", name: "Buller / Kawatiri", region: "West Coast / Tasman", group: "river", objectId: 50 },
+  { kind: "large", id: "mohaka", name: "Mohaka", region: "Hawke's Bay", group: "river", objectId: 25 },
+  { kind: "large", id: "ngaruroro", name: "Ngaruroro", region: "Hawke's Bay", group: "river", objectId: 27 },
+  { kind: "large", id: "tukituki", name: "Tukituki", region: "Hawke's Bay", group: "river", objectId: 29 },
+  { kind: "large", id: "mokau", name: "Mōkau", region: "Taranaki / Waikato", group: "river", objectId: 21 },
+  { kind: "large", id: "waitara", name: "Waitara", region: "Taranaki", group: "river", objectId: 23 },
+  { kind: "large", id: "patea", name: "Pātea", region: "Taranaki", group: "river", objectId: 30 },
+  { kind: "large", id: "waitotara", name: "Waitōtara", region: "Taranaki / Whanganui", group: "river", objectId: 31 },
+  { kind: "large", id: "whanganui", name: "Whanganui", region: "Manawatū-Whanganui", group: "river", objectId: 32 },
+  { kind: "large", id: "whangaehu", name: "Whangaehu", region: "Manawatū-Whanganui", group: "river", objectId: 33 },
+  { kind: "large", id: "rangitikei", name: "Rangitīkei", region: "Manawatū-Whanganui", group: "river", objectId: 35 },
   { kind: "large", id: "manawatu", name: "Manawatū", region: "Manawatū-Whanganui", group: "river", objectId: 37 },
   { kind: "large", id: "ruamahanga", name: "Ruamāhanga", region: "Wellington / Wairarapa", group: "river", objectId: 41 },
-  { kind: "large", id: "tukituki", name: "Tukituki", region: "Hawke's Bay", group: "river", objectId: 29 },
+  { kind: "large", id: "hutt", name: "Hutt", region: "Wellington", group: "river", objectId: 40 },
   { kind: "large", id: "motueka", name: "Motueka", region: "Tasman", group: "river", objectId: 44 },
-  { kind: "large", id: "grey", name: "Grey / Māwheranui", region: "West Coast", group: "river", objectId: 52 },
-  { kind: "large", id: "rangitikei", name: "Rangitīkei", region: "Manawatū-Whanganui", group: "river", objectId: 35 },
-  { kind: "large", id: "whanganui", name: "Whanganui", region: "Manawatū-Whanganui", group: "river", objectId: 32 },
-  { kind: "large", id: "rakaia", name: "Rakaia", region: "Canterbury", group: "river", objectId: 86 },
-  { kind: "large", id: "mataura", name: "Mataura", region: "Southland / Otago", group: "river", objectId: 80 },
+  { kind: "large", id: "karamea", name: "Karamea", region: "West Coast / Buller", group: "river", objectId: 45 },
   { kind: "large", id: "wairau", name: "Wairau", region: "Marlborough", group: "river", objectId: 88 },
+  { kind: "large", id: "awatere", name: "Awatere", region: "Marlborough", group: "river", objectId: 49 },
+  { kind: "large", id: "clarence", name: "Clarence / Waiau Toa", region: "Marlborough / Canterbury", group: "river", objectId: 51 },
+  { kind: "large", id: "buller", name: "Buller / Kawatiri", region: "West Coast / Tasman", group: "river", objectId: 50 },
+  { kind: "large", id: "grey", name: "Grey / Māwheranui", region: "West Coast", group: "river", objectId: 52 },
+  { kind: "large", id: "taramakau", name: "Taramakau", region: "West Coast", group: "river", objectId: 53 },
+  { kind: "large", id: "hokitika", name: "Hokitika", region: "West Coast", group: "river", objectId: 55 },
+  { kind: "large", id: "haast", name: "Haast", region: "West Coast", group: "river", objectId: 62 },
+  { kind: "large", id: "hollyford", name: "Hollyford / Whakatipu Kā Tuka", region: "Fiordland / Southland", group: "river", objectId: 69 },
+  { kind: "large", id: "waiau-uwha", name: "Waiau Uwha", region: "Canterbury", group: "river", objectId: 56 },
+  { kind: "large", id: "hurunui", name: "Hurunui", region: "Canterbury", group: "river", objectId: 57 },
+  { kind: "large", id: "ashley", name: "Ashley / Rakahuri", region: "Canterbury", group: "river", objectId: 85 },
+  { kind: "large", id: "waimakariri", name: "Waimakariri", region: "Canterbury", group: "river", objectId: 84 },
+  { kind: "large", id: "selwyn", name: "Selwyn / Waikirikiri", region: "Canterbury", group: "river", objectId: 83 },
+  { kind: "large", id: "rakaia", name: "Rakaia", region: "Canterbury", group: "river", objectId: 86 },
+  { kind: "large", id: "ashburton", name: "Ashburton / Hakatere", region: "Canterbury", group: "river", objectId: 64 },
+  { kind: "large", id: "rangitata", name: "Rangitata", region: "Canterbury", group: "river", objectId: 67 },
+  { kind: "large", id: "opihi", name: "Opihi", region: "Canterbury", group: "river", objectId: 87 },
   { kind: "large", id: "taieri", name: "Taieri", region: "Otago", group: "river", objectId: 73 },
-  { kind: "large", id: "waipaoa", name: "Waipaoa (Gisborne)", region: "Gisborne", group: "river", objectId: 22 },
+  { kind: "large", id: "mataura", name: "Mataura", region: "Southland / Otago", group: "river", objectId: 80 },
+  { kind: "large", id: "oreti", name: "Ōreti", region: "Southland", group: "river", objectId: 78 },
+  { kind: "large", id: "aparima", name: "Aparima", region: "Southland", group: "river", objectId: 77 },
 ];
 
 interface RawCatchment {
@@ -277,24 +308,39 @@ function dissolveWatershedRings(polys: Ring[]): Ring[] {
 }
 
 async function fetchLargeCatchments(specs: readonly LargeCatchmentSpec[]): Promise<RawCatchment[]> {
-  const ids = specs.map((s) => s.objectId).join(",");
-  console.log(`[niwa] Fetching ${specs.length} parent basins from NZ_Large_Catchments...`);
-  const geo = await fetchJsonPost<{
-    features: Array<{
+  console.log(`[niwa] Fetching ${specs.length} parent basins from NZ_Large_Catchments (unsimplified for exact shared ridges)...`);
+  const byObjId = new Map<
+    number,
+    {
       properties: { OBJECTID: number; RivName: string; CUM_AREA: number };
       geometry:
         | { type: "Polygon"; coordinates: number[][][] }
         | { type: "MultiPolygon"; coordinates: number[][][][] };
-    }>;
-  }>(LARGE_CATCHMENTS_URL, {
-    where: `OBJECTID IN (${ids})`,
-    outFields: "OBJECTID,RivName,CUM_AREA",
-    maxAllowableOffset: "0.002",
-    geometryPrecision: "4",
-    f: "geojson",
-  });
+    }
+  >();
 
-  const byObjId = new Map(geo.features.map((f) => [f.properties.OBJECTID, f]));
+  // Fetch in small batches of 8 without maxAllowableOffset so adjacent basins share exact bit-for-bit ridge vertices
+  const batchSize = 8;
+  for (let i = 0; i < specs.length; i += batchSize) {
+    const batch = specs.slice(i, i + batchSize);
+    const ids = batch.map((s) => s.objectId).join(",");
+    const geo = await fetchJsonPost<{
+      features: Array<{
+        properties: { OBJECTID: number; RivName: string; CUM_AREA: number };
+        geometry:
+          | { type: "Polygon"; coordinates: number[][][] }
+          | { type: "MultiPolygon"; coordinates: number[][][][] };
+      }>;
+    }>(LARGE_CATCHMENTS_URL, {
+      where: `OBJECTID IN (${ids})`,
+      outFields: "OBJECTID,RivName,CUM_AREA",
+      geometryPrecision: "4",
+      f: "geojson",
+    });
+    for (const f of geo.features ?? []) {
+      byObjId.set(f.properties.OBJECTID, f);
+    }
+  }
   const out: RawCatchment[] = [];
 
   for (const spec of specs) {
@@ -516,28 +562,246 @@ function decodeWkbPolygons(wkb: Uint8Array): Ring[] {
 }
 
 async function loadOrFetchRawCatchments(): Promise<RawCatchment[]> {
-  if (!REFRESH && existsSync(RAW_CACHE_PATH)) {
-    console.log(`[cache] Reading cached NIWA catchments from ${RAW_CACHE_PATH}`);
-    return JSON.parse(readFileSync(RAW_CACHE_PATH, "utf8")) as RawCatchment[];
+  const refreshLarge = process.argv.includes("--refresh-large");
+  const existingById = new Map<string, RawCatchment>();
+  if (existsSync(RAW_CACHE_PATH)) {
+    const cached = JSON.parse(readFileSync(RAW_CACHE_PATH, "utf8")) as RawCatchment[];
+    for (const c of cached) existingById.set(c.id, c);
+  }
+
+  const allCached = !REFRESH && !refreshLarge && CATCHMENT_SPECS.every((s) => existingById.has(s.id));
+  if (allCached) {
+    console.log(`[cache] Reading all ${CATCHMENT_SPECS.length} cached NIWA catchments from ${RAW_CACHE_PATH}`);
+    return CATCHMENT_SPECS.map((s) => existingById.get(s.id)!);
   }
 
   mkdirSync(OUT_DIR, { recursive: true });
   const largeSpecs = CATCHMENT_SPECS.filter((s): s is LargeCatchmentSpec => s.kind === "large");
   const subSpecs = CATCHMENT_SPECS.filter((s): s is SubCatchmentSpec => s.kind === "rec2-upstream");
 
-  const largeCatchments = await fetchLargeCatchments(largeSpecs);
-  const subCatchments: RawCatchment[] = [];
-  for (const sub of subSpecs) {
-    subCatchments.push(await fetchRec2UpstreamCatchment(sub));
+  const needLarge =
+    REFRESH || refreshLarge ? largeSpecs : largeSpecs.filter((s) => !existingById.has(s.id));
+  if (needLarge.length > 0) {
+    const fetchedLarge = await fetchLargeCatchments(needLarge);
+    for (const c of fetchedLarge) existingById.set(c.id, c);
   }
 
-  const byId = new Map<string, RawCatchment>();
-  for (const c of [...largeCatchments, ...subCatchments]) byId.set(c.id, c);
-  const ordered = CATCHMENT_SPECS.map((s) => byId.get(s.id)!);
+  for (const sub of subSpecs) {
+    if (REFRESH || !existingById.has(sub.id)) {
+      const c = await fetchRec2UpstreamCatchment(sub);
+      existingById.set(c.id, c);
+    }
+  }
 
+  const ordered = CATCHMENT_SPECS.map((s) => existingById.get(s.id)!);
   writeFileSync(RAW_CACHE_PATH, JSON.stringify(ordered), "utf8");
   console.log(`[cache] Wrote ${ordered.length} raw catchments -> ${RAW_CACHE_PATH}`);
   return ordered;
+}
+
+/**
+ * Douglas-Peucker polyline simplification keeping endpoints fixed.
+ */
+function simplifyArcDP(pts: Ring, tol: number): Ring {
+  if (pts.length <= 2) return pts;
+  const tolSq = tol * tol;
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1;
+  keep[pts.length - 1] = 1;
+
+  const stack: Array<[number, number]> = [[0, pts.length - 1]];
+  while (stack.length > 0) {
+    const [a, b] = stack.pop()!;
+    const [ax, ay] = pts[a]!;
+    const [bx, by] = pts[b]!;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+
+    let maxD2 = -1;
+    let maxIdx = -1;
+    for (let i = a + 1; i < b; i++) {
+      const [px, py] = pts[i]!;
+      let d2: number;
+      if (lenSq === 0) {
+        d2 = (px - ax) ** 2 + (py - ay) ** 2;
+      } else {
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+        const projX = ax + t * dx;
+        const projY = ay + t * dy;
+        d2 = (px - projX) ** 2 + (py - projY) ** 2;
+      }
+      if (d2 > maxD2) {
+        maxD2 = d2;
+        maxIdx = i;
+      }
+    }
+    if (maxD2 > tolSq && maxIdx >= 0) {
+      keep[maxIdx] = 1;
+      stack.push([a, maxIdx], [maxIdx, b]);
+    }
+  }
+
+  const out: Ring = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (keep[i]) out.push(pts[i]!);
+  }
+  return out;
+}
+
+/**
+ * Topology-preserving shared-arc coverage simplification (TopoJSON trick):
+ * 1. Snaps coordinates to 1e-4° (~10 m, matching NIWA REC2 precision).
+ * 2. Identifies junction vertices where the set of touching basins changes.
+ * 3. Splits every ring into maximal arcs between junctions, deduplicating
+ *    shared arcs regardless of direction (A->B vs B->A).
+ * 4. Simplifies each unique arc once (endpoints fixed) and reassembles rings
+ *    so neighbouring catchments share exact bit-for-bit ridge vertices (zero slivers).
+ */
+function simplifyCoverageSharedArcs(
+  catchments: readonly RawCatchment[],
+  tolDeg: number,
+): number[][][] {
+  const snap = (n: number) => Math.round(n * 1e4) / 1e4;
+  const ptKey = (x: number, y: number) => `${x},${y}`;
+  const edgeKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+  // Snap rings & drop consecutive duplicate points
+  const snappedRings: Ring[][] = catchments.map((c) =>
+    c.rings.map((ring) => {
+      const clean: Ring = [];
+      for (const [x, y] of ring) {
+        const sx = snap(x);
+        const sy = snap(y);
+        const prev = clean[clean.length - 1];
+        if (!prev || prev[0] !== sx || prev[1] !== sy) clean.push([sx, sy]);
+      }
+      if (clean.length >= 2) {
+        const first = clean[0]!;
+        const last = clean[clean.length - 1]!;
+        if (first[0] !== last[0] || first[1] !== last[1]) clean.push([first[0], first[1]]);
+      }
+      return clean;
+    }),
+  );
+
+  // Map each undirected edge to the sorted set of basin indices sharing it
+  const edgeBasins = new Map<string, Set<number>>();
+  const vertexEdges = new Map<string, Set<string>>();
+
+  for (let bi = 0; bi < snappedRings.length; bi++) {
+    for (const ring of snappedRings[bi]!) {
+      for (let i = 0; i < ring.length - 1; i++) {
+        const a = ptKey(ring[i]![0], ring[i]![1]);
+        const b = ptKey(ring[i + 1]![0], ring[i + 1]![1]);
+        if (a === b) continue;
+        const ek = edgeKey(a, b);
+        let bset = edgeBasins.get(ek);
+        if (!bset) {
+          bset = new Set();
+          edgeBasins.set(ek, bset);
+        }
+        bset.add(bi);
+        let va = vertexEdges.get(a);
+        if (!va) { va = new Set(); vertexEdges.set(a, va); }
+        va.add(ek);
+        let vb = vertexEdges.get(b);
+        if (!vb) { vb = new Set(); vertexEdges.set(b, vb); }
+        vb.add(ek);
+      }
+    }
+  }
+
+  // A vertex is a junction if degree !== 2 OR its incident edges belong to different basin sets
+  const edgeSig = (ek: string): string => [...(edgeBasins.get(ek) ?? [])].sort((a, b) => a - b).join(",");
+  const junctions = new Set<string>();
+  for (const [vk, edges] of vertexEdges) {
+    if (edges.size !== 2) {
+      junctions.add(vk);
+      continue;
+    }
+    const [e1, e2] = [...edges];
+    if (edgeSig(e1!) !== edgeSig(e2!)) {
+      junctions.add(vk);
+    }
+  }
+
+  // Cache simplified arcs keyed canonically so reverse traversals reuse exact reversed vertices
+  const arcCache = new Map<string, Ring>();
+  const simplifyCanonicalArc = (arc: Ring): Ring => {
+    const fwdKey = arc.map(([x, y]) => ptKey(x, y)).join(";");
+    const revArc = [...arc].reverse();
+    const revKey = revArc.map(([x, y]) => ptKey(x, y)).join(";");
+    const canonicalForward = fwdKey <= revKey;
+    const key = canonicalForward ? fwdKey : revKey;
+
+    let cached = arcCache.get(key);
+    if (!cached) {
+      const src = canonicalForward ? arc : revArc;
+      cached = simplifyArcDP(src, tolDeg).map(([x, y]) => [
+        Math.round(x * 1000) / 1000,
+        Math.round(y * 1000) / 1000,
+      ]);
+      arcCache.set(key, cached);
+    }
+    return canonicalForward ? cached : [...cached].reverse();
+  };
+
+  let sharedArcCount = 0;
+  const result: number[][][] = snappedRings.map((rings) => {
+    const flatRings: number[][] = [];
+    for (const ring of rings) {
+      if (ring.length < 4) continue;
+      // Open ring (drop closing duplicate)
+      const open = ring.slice(0, -1);
+      const jIndices: number[] = [];
+      for (let i = 0; i < open.length; i++) {
+        if (junctions.has(ptKey(open[i]![0], open[i]![1]))) jIndices.push(i);
+      }
+
+      const assembled: Ring = [];
+      if (jIndices.length === 0) {
+        // Isolated ring with no junctions (e.g. island or standalone): split at 2 antipodal points
+        const mid = Math.floor(open.length / 2);
+        const a1 = simplifyCanonicalArc([...open.slice(0, mid + 1)]);
+        const a2 = simplifyCanonicalArc([...open.slice(mid), open[0]!]);
+        assembled.push(...a1, ...a2.slice(1));
+      } else {
+        for (let k = 0; k < jIndices.length; k++) {
+          const start = jIndices[k]!;
+          const end = jIndices[(k + 1) % jIndices.length]!;
+          const arc: Ring = [];
+          if (end > start) {
+            for (let i = start; i <= end; i++) arc.push(open[i]!);
+          } else {
+            for (let i = start; i < open.length; i++) arc.push(open[i]!);
+            for (let i = 0; i <= end; i++) arc.push(open[i]!);
+          }
+          const simp = simplifyCanonicalArc(arc);
+          if (assembled.length === 0) assembled.push(...simp);
+          else assembled.push(...simp.slice(1));
+        }
+      }
+
+      const flat: number[] = [];
+      let prevX = NaN, prevY = NaN;
+      for (const [x, y] of assembled) {
+        if (x !== prevX || y !== prevY) {
+          flat.push(x, y);
+          prevX = x;
+          prevY = y;
+        }
+      }
+      if (flat.length >= 8) flatRings.push(flat);
+    }
+    return flatRings;
+  });
+
+  sharedArcCount = arcCache.size;
+  console.log(
+    `[topology] Shared-arc simplification: ${junctions.size} junctions, ${sharedArcCount} unique arcs (tol=${tolDeg}°, zero ridge slivers)`,
+  );
+  return result;
 }
 
 async function main() {
@@ -643,30 +907,12 @@ async function main() {
     `[weights] Wrote ${WEIGHTS_OUT} (${weightEntries.length} catchments, ${(weightsJson.length / 1024).toFixed(1)} KB raw)`,
   );
 
-  // 4. Simplify outlines with cosmkiwi-spatial-core (edge-spatial-wasm) for packages/app
+  // 4. Simplify outlines with topology-preserving shared-arc coverage simplification (zero ridge slivers)
+  const sharedFlatRings = simplifyCoverageSharedArcs(catchments, 0.014);
   let totalVertices = 0;
   const appOutlines = catchments.map((c, idx) => {
-    const simplified = simplifyWkb(wkbList[idx]!, 0.004, "vw", true);
-    const decoded = decodeWkbPolygons(simplified);
-    // Keep only main ring(s) with >= 4 vertices, rounded to 3 decimal places (~100m)
-    const flatRings: number[][] = [];
-    for (const ring of decoded) {
-      const clean: number[] = [];
-      let prevX = NaN, prevY = NaN;
-      for (const [x, y] of ring) {
-        const rx = Math.round(x * 1000) / 1000;
-        const ry = Math.round(y * 1000) / 1000;
-        if (rx !== prevX || ry !== prevY) {
-          clean.push(rx, ry);
-          prevX = rx;
-          prevY = ry;
-        }
-      }
-      if (clean.length >= 8) {
-        flatRings.push(clean);
-        totalVertices += clean.length / 2;
-      }
-    }
+    const flatRings = sharedFlatRings[idx]!;
+    for (const flat of flatRings) totalVertices += flat.length / 2;
     const meta = weightEntries[idx]!;
     return {
       id: c.id,
@@ -685,8 +931,7 @@ async function main() {
  * in WGS84 / monotonic \`150°E..190°E\` coordinates.
  *
  * Pre-compiled offline via \`scripts/build-catchments.ts\` using \`@cosmkiwi/bun-polars\`
- * and \`cosmkiwi-spatial-core\` v${spatialCoreVersion()} (Visvalingam-Whyatt \`simplifyWkb\`
- * with \`preserveTopology: true\`, tolerance=0.004).
+ * and shared-arc topology-preserving coverage simplification (zero ridge slivers/overlaps).
  *
  * Catchments: ${appOutlines.length} · Vertices: ${totalVertices}
  */
