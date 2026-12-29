@@ -75,6 +75,7 @@
 - [x] **Edge REST API & MCP Tool (`packages/worker`):** Added `GET /api/catchments` (`?group=hydro|river|all`, `?sort=h24|h72|h120|h240|name`, `?id=<slug>`) and MCP `nz_weather_catchment_forecast` (diacritic-insensitive fuzzy lookup + top-N wettest ranking) + updated `llms.txt` and `docs/edge-api-and-mcp.md`.
 - [x] **NZ Catchments UI & Self-Healing Service Worker Cache (`packages/app`):** Added `Catchments` tab on NZ (`All | Hydro | River` filter, sortable table, expandable 10-day rainfall bar sparkline, `View on Map →` polygon highlight) and automatic/one-tap region `FRAME_CACHE` eviction on `CWX1` decode error or `Retry`.
 - [x] **Offline Observed Gauge Sanity-Check (`scripts/check-catchment-gauges.ts`):** Standalone ORC AQUARIUS (`envdata.orc.govt.nz`) comparison helper for Clutha / Hāwea / Wānaka / Kawarau anchor sites.
+- [x] **Wellies-Aligned Catchments Analytics (`v0.3.1`):** Lazy-loaded `@tanstack/svelte-table@9.3.8` + `@tanstack/charts@1.6.1` Catchments tab with 4 reactive KPI cards (Wettest Basin, non-overlapping 72h Rain Volume, Peak 3h Rain Input, Active Rain Watch), stacked 3-window basin chart (`0–24h` / `24–72h` / `3–10d`, Rainfall / Volume / Peak Rate), `Flat | By Scheme` grouping, row expand chevrons, `Expand All / Collapse All`, `Columns` toggle, `Copy TSV`, and `Export CSV`.
 
 ---
 

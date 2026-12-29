@@ -10,10 +10,12 @@
     type RegionSlug,
     type WeatherManifest,
   } from "@cosmkiwi/nz-weather";
-  import CatchmentsView, {
-    type CatchmentFilterGroup,
-    type CatchmentSortCol,
-  } from "./components/CatchmentsView.svelte";
+  import type { SortingState } from "@tanstack/svelte-table";
+  import type {
+    CatchmentChartMetric,
+    CatchmentFilterGroup,
+    CatchmentTableGrouping,
+  } from "./time/catchment-analytics.ts";
   import ForecastView from "./components/ForecastView.svelte";
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
@@ -149,8 +151,9 @@
   let selectedCatchmentId = $state<string | null>(null);
   let highlightedCatchmentId = $state<string | null>(null);
   let catchmentGroupFilter = $state<CatchmentFilterGroup>("all");
-  let catchmentSortCol = $state<CatchmentSortCol>("h72");
-  let catchmentSortAsc = $state<boolean>(false);
+  let catchmentGrouping = $state<CatchmentTableGrouping>("flat");
+  let catchmentChartMetric = $state<CatchmentChartMetric>("rainMm");
+  let catchmentSorting = $state<SortingState>([]);
   let catchmentSearchQuery = $state<string>("");
   let autoHealedCacheForRun = false;
   let locating = $state<boolean>(false);
@@ -2068,16 +2071,21 @@
       onShareLink={(targetHour, targetView) => void copyShareLink(targetHour, targetView)}
     />
   {:else if viewMode === "catchments" && catchmentsData}
-    <CatchmentsView
-      payload={catchmentsData}
-      selectedId={selectedCatchmentId}
-      bind:groupFilter={catchmentGroupFilter}
-      bind:sortCol={catchmentSortCol}
-      bind:sortAsc={catchmentSortAsc}
-      bind:searchQuery={catchmentSearchQuery}
-      onSelectCatchment={(id) => (selectedCatchmentId = id)}
-      onViewOnMap={handleViewCatchmentOnMap}
-    />
+    {#await import("./components/CatchmentsView.svelte")}
+      <div class="catchments-loading">Loading Catchments Analytics…</div>
+    {:then { default: CatchmentsView }}
+      <CatchmentsView
+        payload={catchmentsData}
+        selectedId={selectedCatchmentId}
+        bind:groupFilter={catchmentGroupFilter}
+        bind:grouping={catchmentGrouping}
+        bind:chartMetric={catchmentChartMetric}
+        bind:sorting={catchmentSorting}
+        bind:searchQuery={catchmentSearchQuery}
+        onSelectCatchment={(id) => (selectedCatchmentId = id)}
+        onViewOnMap={handleViewCatchmentOnMap}
+      />
+    {/await}
   {:else}
   <main class="stage">
     {#if errorMsg}
@@ -4007,6 +4015,16 @@
     border: 1px solid rgba(148, 163, 184, 0.16);
     cursor: pointer;
     touch-action: none;
+  }
+
+  .catchments-loading {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0b1120;
+    color: #94a3b8;
+    font-size: 0.85rem;
   }
 
   @media (max-width: 520px) {

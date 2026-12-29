@@ -713,7 +713,7 @@ const MCP_TOOLS = [
   {
     name: "nz_weather_catchment_forecast",
     description:
-      "Returns area-weighted 0.25deg GFS rainfall and temperature forecasts for New Zealand's 35 major hydro storage basins (Waitaki, Pukaki, Tekapo, Ōhau, Benmore, Clutha, Hāwea, Wānaka, Wakatipu, Manapōuri, Te Anau, Taupō, etc.) and key flood/civic river catchments. Query a specific catchment by id or fuzzy name for its full 10-day time series, or omit id/name to rank the wettest catchments over 24h/72h/120h/240h.",
+      "Returns area-weighted 0.25deg GFS rainfall and temperature forecasts for New Zealand's 66 major hydro storage basins (Waitaki, Pukaki, Tekapo, Ōhau, Benmore, Clutha, Hāwea, Wānaka, Wakatipu, Manapōuri, Te Anau, Taupō, etc.) and key flood/civic river catchments. Query a specific catchment by id or fuzzy name for its full 10-day time series, or omit id/name to rank the wettest catchments over 24h/72h/120h/240h.",
     inputSchema: {
       type: "object",
       properties: {
@@ -737,7 +737,7 @@ const MCP_TOOLS = [
         },
         limit: {
           type: "number",
-          description: "Maximum number of catchments to return when listing (1..40, default 10)",
+          description: "Maximum number of catchments to return when listing (1..80, default 10)",
         },
       },
       additionalProperties: false,
@@ -764,7 +764,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.3.0" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.3.1" },
         capabilities: { tools: {} },
       },
     });
@@ -923,7 +923,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
         });
       }
       const limitRaw = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
-      const limit = Math.max(1, Math.min(40, limitRaw));
+      const limit = Math.max(1, Math.min(80, limitRaw));
       const filtered =
         groupArg === "all"
           ? payload.catchments
