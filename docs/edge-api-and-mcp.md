@@ -11,7 +11,9 @@
 | `/data/manifest.json` | `GET`, `HEAD` | `public, max-age=60` | Latest atomic `WeatherManifest` (`runId`, `issuedAt`, `expiresAt`, frames). |
 | `/data/{runId}/f{FFF}.bin` | `GET`, `HEAD` | `public, max-age=31536000, immutable` | Pre-compressed (`gzip`) `CWX1` binary frame. |
 | `/data/{runId}/run.bin` | `GET`, `HEAD` | `public, max-age=31536000, immutable` | Optional concatenated 10-day `CWX1` bundle. |
+| `/data/nz/catchments.json` | `GET`, `HEAD` | `public, max-age=60` | Latest NZ area-weighted catchment forecast sidecar (`CatchmentsPayload`). |
 | `/api/point` | `GET` | `public, max-age=60` | Bilinearly interpolated model-grid point forecast. |
+| `/api/catchments` | `GET` | `public, max-age=60` | Filtered/sorted NZ hydro & river catchment rainfall summaries, or single-ID 10-day time series. |
 | `/mcp` | `POST` | — | JSON-RPC 2.0 Model Context Protocol endpoint. |
 | `/llms.txt` | `GET` | `public, max-age=3600` | Concise Markdown reference for LLMs & coding agents. |
 | `/llms-full.txt` | `GET` | — | `302` redirect to full hosted Markdown bundle on GitHub Pages. |
@@ -80,14 +82,31 @@ curl "https://<your-worker>/api/point?lat=-41.2865&lon=174.7762&hour=6"
 
 ---
 
-## 3. MCP Server (`POST /mcp`)
+## 3. NZ Catchment Forecast REST API (`GET /api/catchments`)
 
-Implements JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) with two tools:
+Serves pre-computed `cos(lat)`-weighted 0.25° GFS rainfall and 2-m temperature estimates across 35 major New Zealand hydro storage basins (Waitaki, Lake Pukaki, Lake Tekapo, Lake Ōhau, Lake Benmore, Clutha / Mata-Au, Lake Hāwea, Lake Wānaka, Lake Wakatipu, Lake Manapōuri, Lake Te Anau, Lake Taupō, etc.) and flood/civic river catchments (NIWA REC2 V5, CC BY 4.0).
+
+**Query Parameters:**
+- `group` *(optional, default `all`)*: `all`, `hydro`, or `river`.
+- `sort` *(optional, default `h72`)*: `h24`, `h72`, `h120`, `h240`, or `name`.
+- `id` *(optional)*: Catchment slug (e.g. `pukaki`, `waitaki`, `clutha`, `wairoa-hb`). When set, returns the full 10-day 3-hourly `precipMm` + `tmp2mC` time series for that catchment (`404` if unknown).
+
+```bash
+curl "https://<your-worker>/api/catchments?group=hydro&sort=h72"
+curl "https://<your-worker>/api/catchments?id=pukaki"
+```
+
+---
+
+## 4. MCP Server (`POST /mcp`)
+
+Implements JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) with three tools:
 
 | Tool | Arguments | Returns |
 | :--- | :--- | :--- |
-| `nz_weather_manifest` | `{}` | Full `WeatherManifest` JSON (`runId`, `issuedAt`, `expiresAt`, available frames, provenance). |
-| `nz_weather_point_forecast` | `{ lat: number, lon: number, hour?: number }` | Same interpolated 0.25° model-grid forecast JSON as `GET /api/point`. |
+| `nz_weather_manifest` | `{ region?: string }` | Full `WeatherManifest` JSON (`runId`, `issuedAt`, `expiresAt`, available frames, provenance). |
+| `nz_weather_point_forecast` | `{ lat: number, lon: number, hour?: number, region?: string }` | Same interpolated 0.25° model-grid forecast JSON as `GET /api/point`. |
+| `nz_weather_catchment_forecast` | `{ id?: string, name?: string, group?: "all"\|"hydro"\|"river", window?: "24h"\|"72h"\|"120h"\|"240h", limit?: number }` | Single catchment 10-day time series (by `id` or diacritic-insensitive fuzzy `name`) or top `limit` wettest NZ catchments over `window`. |
 
 ```bash
 curl -X POST "https://<your-worker>/mcp" \

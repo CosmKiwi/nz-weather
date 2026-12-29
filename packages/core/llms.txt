@@ -1,4 +1,4 @@
-# `@cosmkiwi/nz-weather` (v0.2.12)
+# `@cosmkiwi/nz-weather` (v0.3.0)
 
 > High-signal New Zealand & Tasman Sea synoptic weather infrastructure: NOAA GFS 0.25° byte-range ingestion, compact `CWX1` binary frames on Cloudflare R2, Cloudflare Worker REST + MCP edge API, and a 60 FPS Svelte 5 PWA powered by `@cosmkiwi/edge-spatial-wasm` and `@cosmkiwi/anz-address-svelte`.
 
@@ -22,7 +22,8 @@
 | :--- | :--- | :--- |
 | Decode `CWX1` frames / 6-hr precip / wind vectors | `@cosmkiwi/nz-weather` (`packages/core`) | Zero runtime dependencies; TypeScript ESM (`decodeCWX1`, `encodeCWX1`, `combinePrecip6Hr`, `windFromUV`). |
 | Point forecast from any app or script | Edge Worker `GET /api/point?lat=&lon=&hour=` | Zero client download; antimeridian-safe bilinear interpolation over 0.25° GFS grid. |
-| AI agent / LLM tool calls | Edge Worker `POST /mcp` (JSON-RPC 2.0) | Tools: `nz_weather_manifest`, `nz_weather_point_forecast`. |
+| NZ hydro & river catchment rainfall | Edge Worker `GET /api/catchments` | Area-weighted 0.25° GFS rainfall & temperature across 35 NZ hydro storage & flood river basins (`?group=hydro\|river\|all`, `?sort=h24\|h72\|h120\|h240\|name`, `?id=pukaki`). |
+| AI agent / LLM tool calls | Edge Worker `POST /mcp` (JSON-RPC 2.0) | Tools: `nz_weather_manifest`, `nz_weather_point_forecast`, `nz_weather_catchment_forecast`. |
 | Interactive 60 FPS synoptic map + street pin | `packages/app` (Svelte 5 PWA) | Canvas2D + Web Worker (`@cosmkiwi/edge-spatial-wasm/web`, `verticesF32`) + `@cosmkiwi/anz-address-svelte`. |
 | Pack NOAA GFS 0.25° runs & publish to R2 | `@cosmkiwi/nz-weather-pack` (`bun run pack:run`) | Pure-Rust `grib2-crop` (`grib 0.21.1` `wasm-default`, zero C deps) + parallel HTTP 206 Range fetches. |
 
@@ -55,16 +56,18 @@ const rain6Hr = combinePrecip6Hr(f003.apcp, f006.apcp);
 const wind = windFromUV(f006.u10[0]!, f006.v10[0]!); // { speedMs, speedKnots, fromDeg }
 ```
 
-### 2. Edge REST Point Forecast (`GET /api/point`)
+### 2. Edge REST Point & Catchment Forecasts (`GET /api/point`, `GET /api/catchments`)
 ```bash
 curl "https://<your-worker>/api/point?lat=-41.2865&lon=174.7762&hour=6"
+curl "https://<your-worker>/api/catchments?group=hydro&sort=h72"
+curl "https://<your-worker>/api/catchments?id=pukaki"
 ```
 
-### 3. Edge MCP Tool Call (`POST /mcp`)
+### 3. Edge MCP Tool Calls (`POST /mcp`)
 ```bash
 curl -X POST "https://<your-worker>/mcp" \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nz_weather_point_forecast","arguments":{"lat":-43.95,"lon":-176.55,"hour":6}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nz_weather_catchment_forecast","arguments":{"name":"Pukaki"}}}'
 ```
 
 ### 4. Pack & Atomically Publish a 10-Day GFS Run (`packages/packer`)

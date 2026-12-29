@@ -13,6 +13,7 @@ import {
   type WeatherManifest,
 } from "@cosmkiwi/nz-weather";
 import { fetchGrib2Range, fetchIdxText, gfsObjectKey } from "./fetch.ts";
+import { computeCatchmentsForecast, type CatchmentFramePlanes } from "./catchments.ts";
 import { parseGfsIdx, selectShortIntervalApcp, selectWeatherTargets, type IdxEntry } from "./idx.ts";
 import {
   convertPrmslPaToHpa,
@@ -21,7 +22,7 @@ import {
   normalizeTcdcPct,
 } from "./normalize.ts";
 
-const PACKER_VERSION = "0.2.12";
+const PACKER_VERSION = "0.3.0";
 const BINARY_NAME = process.platform === "win32" ? "grib2-crop.exe" : "grib2-crop";
 const GRIB2_CROP_BIN = join(
   import.meta.dir,
@@ -358,6 +359,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
   const units = groupIntoSixHourUnits(sortedHours);
 
   const packedFrames = new Map<number, { entry: FrameEntry; bytes: Uint8Array }>();
+  const catchmentPlanes: CatchmentFramePlanes[] = [];
   const pool = new Grib2BatchPool(region.grid, Math.min(4, Math.max(1, concurrency)));
 
   try {
@@ -429,6 +431,14 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
           contentEncoding,
         };
         packedFrames.set(raw.hour, { entry, bytes: cwx1Bytes });
+        if (region.slug === "nz" && raw.hour > 0) {
+          catchmentPlanes.push({
+            hour: raw.hour,
+            apcp: apcp3Hr,
+            tmp2m: raw.tmp2mC,
+            tcdc: raw.tcdcPct,
+          });
+        }
       }
 
       const elapsedMs = Math.round(performance.now() - tUnit0);
@@ -485,6 +495,25 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     );
   }
 
+  let catchmentsUrl: string | undefined;
+  if (region.slug === "nz" && catchmentPlanes.length > 0) {
+    const tCatch0 = performance.now();
+    const catchmentsPayload = computeCatchmentsForecast({
+      runId,
+      issuedAt: issuedDate.toISOString(),
+      model: "NOAA GFS 0.25°",
+      frames: catchmentPlanes,
+    });
+    const relCatchmentsPath = `${runId}/catchments.json`;
+    const catchmentsJson = JSON.stringify(catchmentsPayload);
+    await Bun.write(join(outDir, relCatchmentsPath), catchmentsJson);
+    await Bun.write(join(outDir, "catchments.json"), catchmentsJson);
+    catchmentsUrl = relCatchmentsPath;
+    console.log(
+      `[catchments:nz] ${relCatchmentsPath} | ${catchmentsPayload.catchments.length} catchments, ${catchmentsPayload.hours.length} steps, ${(catchmentsJson.length / 1024).toFixed(1)} KB (${(performance.now() - tCatch0).toFixed(1)}ms)`,
+    );
+  }
+
   const manifest: WeatherManifest = {
     schemaVersion: "1.0",
     region: region.id,
@@ -521,6 +550,7 @@ export async function packGfsRun(opts: PackRunOptions): Promise<WeatherManifest>
     artifactPrefix: runId,
     frames,
     bundle,
+    ...(catchmentsUrl ? { catchmentsUrl } : {}),
   };
 
   const manifestPath = join(outDir, "manifest.json");

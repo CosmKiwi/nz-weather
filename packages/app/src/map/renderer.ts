@@ -6,6 +6,7 @@ import type {
   RainBandPayload,
   WindBarbPayload,
 } from "../worker/protocol.ts";
+import { NZ_CATCHMENT_OUTLINES, type CatchmentOutline } from "./catchments.ts";
 import {
   drawBaseMap,
   drawCoastlineStroke,
@@ -40,6 +41,9 @@ export interface RenderState {
   readonly hoveredPlaceIdx?: number | null;
   readonly pinBadge?: PinBadgeData | null;
   readonly pin: { readonly lon: number; readonly lat: number; readonly label?: string } | null;
+  readonly highlightedCatchment?: CatchmentOutline | null;
+  readonly showCatchmentsMode?: "off" | "hydro" | "all";
+  readonly catchmentRain72hById?: ReadonlyMap<string, number> | null;
 }
 
 interface BasemapCache {
@@ -107,6 +111,34 @@ function getOrBuildBasemapCache(
   return basemapCache;
 }
 
+function traceCatchmentRings(
+  ctx: CanvasRenderingContext2D,
+  projection: MapProjection,
+  outline: CatchmentOutline,
+): void {
+  ctx.beginPath();
+  for (const ring of outline.rings) {
+    if (ring.length < 6) continue;
+    const [x0, y0] = projection.project(ring[0]!, ring[1]!);
+    ctx.moveTo(x0, y0);
+    for (let i = 2; i < ring.length; i += 2) {
+      const [px, py] = projection.project(ring[i]!, ring[i + 1]!);
+      ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+}
+
+function catchmentFillFor72hRain(mm: number | undefined, isHydro: boolean): string {
+  if (mm === undefined) {
+    return isHydro ? "rgba(56, 189, 248, 0.08)" : "rgba(100, 116, 139, 0.06)";
+  }
+  if (mm >= 80) return "rgba(245, 158, 11, 0.22)";
+  if (mm >= 30) return "rgba(14, 165, 233, 0.18)";
+  if (mm >= 10) return "rgba(56, 189, 248, 0.12)";
+  return isHydro ? "rgba(56, 189, 248, 0.05)" : "rgba(100, 116, 139, 0.04)";
+}
+
 export function renderSynopticCanvas(
   canvas: HTMLCanvasElement,
   state: RenderState,
@@ -142,6 +174,27 @@ export function renderSynopticCanvas(
   }
   // Blit cached crisp coastline stroke above rainfall wash
   ctx.drawImage(cached.coastCanvas, 0, 0, w, h);
+
+  // Optional NZ Catchments overlay layer (Off | Hydro | All, ~659 vertices total -> <0.2ms)
+  if (state.showCatchmentsMode && state.showCatchmentsMode !== "off") {
+    ctx.save();
+    ctx.lineJoin = "round";
+    for (const outline of NZ_CATCHMENT_OUTLINES) {
+      if (state.showCatchmentsMode === "hydro" && outline.group !== "hydro") continue;
+      if (state.highlightedCatchment && outline.id === state.highlightedCatchment.id) continue;
+      if (outline.rings.length === 0) continue;
+      traceCatchmentRings(ctx, projection, outline);
+      const rain72 = state.catchmentRain72hById?.get(outline.id);
+      ctx.fillStyle = catchmentFillFor72hRain(rain72, outline.group === "hydro");
+      ctx.fill();
+      ctx.strokeStyle =
+        outline.group === "hydro" ? "rgba(14, 165, 233, 0.72)" : "rgba(71, 85, 105, 0.62)";
+      ctx.lineWidth = outline.group === "hydro" ? 1.3 : 1.0;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   let stations: RenderedStation[] = [];
   if (state.showPlaces) {
     stations = drawPlaceLabels(
@@ -159,6 +212,29 @@ export function renderSynopticCanvas(
   }
   if (state.isolines) {
     drawIsobars(ctx, projection, state.isolines);
+  }
+
+  // Active highlighted catchment polygon drawn ABOVE rain wash, barbs & isobars with crisp halo + bright cyan stroke
+  if (state.highlightedCatchment && state.highlightedCatchment.rings.length > 0) {
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    traceCatchmentRings(ctx, projection, state.highlightedCatchment);
+    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+    ctx.fill();
+    // Outer dark contrast halo
+    ctx.strokeStyle = "rgba(15, 23, 42, 0.82)";
+    ctx.lineWidth = 5.2;
+    ctx.stroke();
+    // Inner white crisp halo
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 3.6;
+    ctx.stroke();
+    // Bright 2.5px cyan basin outline
+    ctx.strokeStyle = "#06b6d4";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.restore();
   }
   if (state.centers.length > 0) {
     drawPressureCenters(ctx, projection, state.centers);

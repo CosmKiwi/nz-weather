@@ -92,6 +92,50 @@ export interface WeatherManifest {
   readonly artifactPrefix: string;
   readonly frames: readonly FrameEntry[];
   readonly bundle: BundleEntry | null;
+  /** Optional relative path to area-weighted catchment forecast sidecar (e.g. `20261229T00Z/catchments.json`). */
+  readonly catchmentsUrl?: string;
+}
+
+export type CatchmentGroup = "hydro" | "river";
+
+export interface CatchmentTotalsMm {
+  readonly h24: number;
+  readonly h72: number;
+  readonly h120: number;
+  readonly h240: number;
+}
+
+export interface CatchmentForecast {
+  readonly id: string;
+  readonly name: string;
+  readonly region: string;
+  readonly group: CatchmentGroup;
+  readonly areaKm2: number;
+  readonly centroid: readonly [number, number]; // [lat, lon]
+  readonly cellCount: number;
+  readonly totalsMm: CatchmentTotalsMm;
+  readonly peak3hMm: number;
+  readonly peak3hHour: number;
+  readonly meanTemp24hC: number | null;
+  /** 3-hourly area-weighted precipitation (mm) aligned with `hours[]`, rounded to 0.1 mm. */
+  readonly precipMm: readonly number[];
+  /** 3-hourly area-weighted 2-m temperature (°C) aligned with `hours[]`, rounded to 0.1 °C. */
+  readonly tmp2mC: readonly (number | null)[];
+  /** 3-hourly area-weighted total cloud cover (0–100%) aligned with `hours[]`. */
+  readonly tcdcPct?: readonly (number | null)[];
+}
+
+export interface CatchmentsPayload {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly issuedAt: string;
+  readonly region: "nz";
+  readonly generatedAt: string;
+  readonly model: string;
+  readonly disclaimer: string;
+  /** Forecast step hours aligned with each catchment's `precipMm[]` / `tmp2mC[]` (e.g. f003..f240). */
+  readonly hours: readonly number[];
+  readonly catchments: readonly CatchmentForecast[];
 }
 
 export interface CWX1Header {

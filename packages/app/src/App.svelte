@@ -5,13 +5,20 @@
     detectRegionForCoordinate,
     getRegionProfile,
     windFromUV,
+    type CatchmentForecast,
+    type CatchmentsPayload,
     type RegionSlug,
     type WeatherManifest,
   } from "@cosmkiwi/nz-weather";
+  import CatchmentsView, {
+    type CatchmentFilterGroup,
+    type CatchmentSortCol,
+  } from "./components/CatchmentsView.svelte";
   import ForecastView from "./components/ForecastView.svelte";
   import SpellBar from "./components/SpellBar.svelte";
   import TimeJump from "./components/TimeJump.svelte";
   import { isTraceEnabled, traceLog } from "./debug/trace.ts";
+  import { NZ_CATCHMENT_OUTLINES, NZ_CATCHMENT_OUTLINE_BY_ID } from "./map/catchments.ts";
   import {
     RAIN_BAND_PALETTE,
     type PlaceLabelMode,
@@ -77,6 +84,7 @@
     showIsobars?: boolean;
     showWind?: boolean;
     showPlaces?: boolean;
+    showCatchments?: "off" | "hydro" | "all";
     placeLabelMode?: PlaceLabelMode;
     pinPanelOpen?: boolean;
     showTelemetry?: boolean;
@@ -128,7 +136,7 @@
       ? savedPrefs.region
       : "oceania");
 
-  let viewMode = $state<"forecast" | "map">(
+  let viewMode = $state<"forecast" | "map" | "catchments">(
     sharedParams?.viewMode ??
       (savedPrefs.viewMode === "forecast" || savedPrefs.viewMode === "map"
         ? savedPrefs.viewMode
@@ -137,6 +145,14 @@
           : "map"),
   );
   let activeRegion = $state<RegionSlug>(initialRegion);
+  let catchmentsData = $state<CatchmentsPayload | null>(null);
+  let selectedCatchmentId = $state<string | null>(null);
+  let highlightedCatchmentId = $state<string | null>(null);
+  let catchmentGroupFilter = $state<CatchmentFilterGroup>("all");
+  let catchmentSortCol = $state<CatchmentSortCol>("h72");
+  let catchmentSortAsc = $state<boolean>(false);
+  let catchmentSearchQuery = $state<string>("");
+  let autoHealedCacheForRun = false;
   let locating = $state<boolean>(false);
   let locationError = $state<string | null>(null);
   let geoPrompted = $state<boolean>(savedPrefs.geoPrompted ?? false);
@@ -147,6 +163,112 @@
   let showIsobars = $state<boolean>(savedPrefs.showIsobars ?? true);
   let showWind = $state<boolean>(savedPrefs.showWind ?? true);
   let showPlaces = $state<boolean>(savedPrefs.showPlaces ?? true);
+  let showCatchments = $state<"off" | "hydro" | "all">(
+    savedPrefs.showCatchments === "hydro" || savedPrefs.showCatchments === "all"
+      ? savedPrefs.showCatchments
+      : "off",
+  );
+  const catchmentRain72hById = $derived.by(() => {
+    if (!catchmentsData) return null;
+    const m = new Map<string, number>();
+    for (const c of catchmentsData.catchments) m.set(c.id, c.totalsMm.h72);
+    return m;
+  });
+  const activeCatchmentForecast = $derived.by(() => {
+    if (activeRegion !== "nz" || !highlightedCatchmentId || !catchmentsData) return null;
+    return catchmentsData.catchments.find((c) => c.id === highlightedCatchmentId) ?? null;
+  });
+
+  function catchmentBarColor(mm: number): string {
+    if (mm >= 15) return "#ef4444";
+    if (mm >= 8) return "#f59e0b";
+    if (mm >= 3) return "#38bdf8";
+    if (mm >= 0.5) return "#818cf8";
+    return "#334155";
+  }
+
+  let basinSparkDragging = false;
+
+  function scrubBasinMiniChart(event: PointerEvent) {
+    const hours = catchmentsData?.hours;
+    if (!hours || hours.length === 0) return;
+    const svg = event.currentTarget as SVGSVGElement;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const hFirst = hours[0] ?? minHour;
+    const hLast = hours[hours.length - 1] ?? maxHour;
+    const targetH = Math.max(minHour, Math.min(maxHour, hFirst + ratio * (hLast - hFirst)));
+    if (playing) stopPlay();
+    hourFloat = Math.round(targetH * 10) / 10;
+  }
+
+  function handleBasinMiniChartDown(event: PointerEvent) {
+    event.stopPropagation();
+    const svg = event.currentTarget as SVGSVGElement;
+    svg.setPointerCapture(event.pointerId);
+    basinSparkDragging = true;
+    scrubBasinMiniChart(event);
+  }
+
+  function handleBasinMiniChartMove(event: PointerEvent) {
+    if (!basinSparkDragging) return;
+    event.stopPropagation();
+    scrubBasinMiniChart(event);
+  }
+
+  function handleBasinMiniChartUp(event: PointerEvent) {
+    if (!basinSparkDragging) return;
+    basinSparkDragging = false;
+    const svg = event.currentTarget as SVGSVGElement;
+    if (svg.hasPointerCapture(event.pointerId)) {
+      svg.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  const activeCatchmentLive = $derived.by(() => {
+    const c = activeCatchmentForecast;
+    const hours = catchmentsData?.hours;
+    if (!c || !hours || hours.length === 0) return null;
+
+    // Find nearest / bracketing 3-hour step for current scrubbed hourFloat
+    let idx = 0;
+    for (let i = 0; i < hours.length; i++) {
+      if (hours[i]! <= hourFloat) idx = i;
+      else break;
+    }
+    const nextIdx = Math.min(hours.length - 1, idx + 1);
+    const h0 = hours[idx]!;
+    const h1 = hours[nextIdx]!;
+    const frac = h1 > h0 ? Math.max(0, Math.min(1, (hourFloat - h0) / (h1 - h0))) : 0;
+
+    const p0 = c.precipMm[idx] ?? 0;
+    const p1 = c.precipMm[nextIdx] ?? p0;
+    const rain3h = p0 + (p1 - p0) * frac;
+
+    const t0 = c.tmp2mC[idx];
+    const t1 = c.tmp2mC[nextIdx];
+    const tempC =
+      typeof t0 === "number" && typeof t1 === "number"
+        ? t0 + (t1 - t0) * frac
+        : typeof t0 === "number"
+          ? t0
+          : null;
+
+    // Rolling next-24h and next-72h totals from current scrubbed hour
+    let next24Mm = 0;
+    let next72Mm = 0;
+    for (let i = 0; i < hours.length; i++) {
+      const h = hours[i]!;
+      if (h > hourFloat && h <= hourFloat + 24) next24Mm += c.precipMm[i] ?? 0;
+      if (h > hourFloat && h <= hourFloat + 72) next72Mm += c.precipMm[i] ?? 0;
+    }
+    // Instantaneous rainwater input rate over the basin (m³/s equivalent of 3h rain: mm * km² * 1000 / 10800s)
+    const rainInputM3s = (rain3h * c.areaKm2 * 1000) / 10_800;
+    const vol72Mm3 = next72Mm * c.areaKm2 * 0.001;
+
+    return { rain3h, tempC, next24Mm, next72Mm, rainInputM3s, vol72Mm3 };
+  });
   let placeLabelMode = $state<PlaceLabelMode>(
     savedPrefs.placeLabelMode === "compact" ||
       savedPrefs.placeLabelMode === "codes" ||
@@ -566,6 +688,12 @@
           }
         : null,
       pin,
+      highlightedCatchment:
+        activeRegion === "nz" && highlightedCatchmentId
+          ? (NZ_CATCHMENT_OUTLINE_BY_ID.get(highlightedCatchmentId) ?? null)
+          : null,
+      showCatchmentsMode: activeRegion === "nz" ? showCatchments : "off",
+      catchmentRain72hById,
     });
     drawMs = res.drawMs;
     lastProjection = res.projection;
@@ -598,6 +726,10 @@
   function pinStation(st: RenderedStation) {
     const p = NZ_TASMAN_PLACES[st.placeIdx];
     if (!p) return;
+    highlightedCatchmentId =
+      activeRegion === "nz" && showCatchments !== "off"
+        ? (findCatchmentAtLonLat(p.lon, p.lat)?.id ?? null)
+        : null;
     pin = { lon: p.lon, lat: p.lat, label: p.name };
     lockedStation = null;
     hoveredStation = null;
@@ -606,6 +738,7 @@
   }
 
   function unpinLocation() {
+    highlightedCatchmentId = null;
     pin = null;
     pinSample = null;
     timelineSamples = [];
@@ -615,7 +748,7 @@
 
   async function copyShareLink(targetHourOverride?: number, viewOverride?: "forecast" | "map") {
     const targetPin = pin ?? DEFAULT_REGION_PINS[activeRegion];
-    const targetView = viewOverride ?? viewMode;
+    const targetView = viewOverride ?? (viewMode === "catchments" ? "map" : viewMode);
     const h = targetHourOverride ?? hourFloat;
     const validEpochMs = manifest ? Date.parse(manifest.issuedAt) + h * 3600 * 1000 : null;
     const shareUrl = buildShareUrl({
@@ -659,6 +792,36 @@
     );
   }
 
+  const CATCHMENTS_SMALLEST_FIRST = [...NZ_CATCHMENT_OUTLINES].sort(
+    (a, b) => a.areaKm2 - b.areaKm2,
+  );
+
+  function pointInFlatRing(lon: number, lat: number, ring: readonly number[]): boolean {
+    let inside = false;
+    for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+      const xi = ring[i]!;
+      const yi = ring[i + 1]!;
+      const xj = ring[j]!;
+      const yj = ring[j + 1]!;
+      if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function findCatchmentAtLonLat(lon: number, lat: number) {
+    for (const c of CATCHMENTS_SMALLEST_FIRST) {
+      if (showCatchments === "hydro" && c.group !== "hydro") continue;
+      const [minLon, minLat, maxLon, maxLat] = c.bbox;
+      if (lon < minLon || lon > maxLon || lat < minLat || lat > maxLat) continue;
+      for (const ring of c.rings) {
+        if (pointInFlatRing(lon, lat, ring)) return c;
+      }
+    }
+    return null;
+  }
+
   function pinAtCanvasPoint(px: number, py: number) {
     if (!lastProjection) return;
     const [lon, lat] = lastProjection.unproject(px, py);
@@ -670,10 +833,15 @@
     ) {
       return;
     }
+    const hitCatchment =
+      activeRegion === "nz" && showCatchments !== "off" ? findCatchmentAtLonLat(lon, lat) : null;
+    highlightedCatchmentId = hitCatchment?.id ?? null;
+    if (hitCatchment) selectedCatchmentId = hitCatchment.id;
     const displayLon = lon > 180 ? `${(360 - lon).toFixed(2)}°W` : `${lon.toFixed(2)}°E`;
     pin = { lon, lat, label: `${Math.abs(lat).toFixed(2)}°S, ${displayLon}` };
     requestCompute();
     requestTimelineSample();
+    redrawCanvas();
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -784,12 +952,7 @@
         const hitRadius = event.pointerType === "touch" ? 20 : 14;
         const stationHit = showPlaces ? findStationAt(pt.x, pt.y, hitRadius) : null;
         if (stationHit) {
-          lockedStation =
-            lockedStation?.placeIdx === stationHit.placeIdx ? null : stationHit;
-          redrawCanvas();
-        } else if (lockedStation) {
-          lockedStation = null;
-          redrawCanvas();
+          pinStation(stationHit);
         } else {
           pinAtCanvasPoint(pt.x, pt.y);
         }
@@ -887,11 +1050,119 @@
     return regionSlug === "nz" ? `${dataBase}/${relPath}` : `${dataBase}/${regionSlug}/${relPath}`;
   }
 
+  /**
+   * Self-healing Service Worker frame cache eviction: removes cached `.bin` entries
+   * for the affected region from `nz-weather-frames-*` so a Retry or decode error
+   * fetches clean payloads from the network.
+   */
+  async function evictRegionFrameCache(regionSlug: RegionSlug): Promise<number> {
+    if (typeof caches === "undefined") return 0;
+    let deleted = 0;
+    try {
+      const names = await caches.keys();
+      const frameCaches = names.filter((n) => n.startsWith("nz-weather-frames-"));
+      const otherRegions = ["au-east", "au-west", "sw-pacific", "oceania"];
+      for (const name of frameCaches) {
+        const cache = await caches.open(name);
+        const reqs = await cache.keys();
+        for (const req of reqs) {
+          const p = new URL(req.url).pathname;
+          const matchesRegion =
+            regionSlug === "nz"
+              ? p.includes("/data/nz/") || !otherRegions.some((r) => p.includes(`/data/${r}/`))
+              : p.includes(`/data/${regionSlug}/`);
+          if (matchesRegion) {
+            if (await cache.delete(req)) deleted += 1;
+          }
+        }
+      }
+    } catch {
+      // CacheStorage unavailable (e.g. private browsing restrictions)
+    }
+    return deleted;
+  }
+
+  async function fetchNzCatchments(
+    m: WeatherManifest,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (activeRegion !== "nz") return;
+    const candidates = [
+      ...(m.catchmentsUrl ? [`${dataBase}/${m.catchmentsUrl}`, `${dataBase}/nz/${m.catchmentsUrl}`] : []),
+      `${dataBase}/nz/catchments.json`,
+      `${dataBase}/catchments.json`,
+    ];
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, { cache: "no-cache", signal });
+        if (res.ok) {
+          const parsed = (await res.json()) as CatchmentsPayload;
+          if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.catchments)) {
+            catchmentsData = parsed;
+            return;
+          }
+        }
+      } catch {
+        if (signal?.aborted) return;
+      }
+    }
+  }
+
+  function handleViewCatchmentOnMap(c: CatchmentForecast, targetHour?: number) {
+    highlightedCatchmentId = c.id;
+    pin = { lon: c.centroid[1], lat: c.centroid[0], label: c.name };
+    viewMode = "map";
+    if (playing) stopPlay();
+    const jumpHour = targetHour ?? c.peak3hHour;
+    if (jumpHour >= minHour && jumpHour <= maxHour) {
+      hourFloat = jumpHour;
+    }
+    requestCompute();
+    requestTimelineSample();
+
+    // Auto-zoom & center cleanly on the basin once the map canvas mounts
+    const outline = NZ_CATCHMENT_OUTLINE_BY_ID.get(c.id);
+    requestAnimationFrame(() => {
+      if (!canvasEl || !manifest) return;
+      const rect = canvasEl.getBoundingClientRect();
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      let targetZoom = 4.0;
+      let centerLon = c.centroid[1];
+      let centerLat = c.centroid[0];
+      if (outline) {
+        const [minLon, minLat, maxLon, maxLat] = outline.bbox;
+        centerLon = (minLon + maxLon) * 0.5;
+        centerLat = (minLat + maxLat) * 0.5;
+        const g = manifest.grid;
+        const gridLonSpan = (g.width - 1) * g.dx;
+        const gridLatSpan = (g.height - 1) * g.dy;
+        const spanLon = Math.max(0.25, maxLon - minLon);
+        const spanLat = Math.max(0.25, maxLat - minLat);
+        // Frame basin to ~32% of viewport width/height, clamped cleanly to [2.2x, 5.2x]
+        const fitZoom = Math.min((gridLonSpan / spanLon) * 0.32, (gridLatSpan / spanLat) * 0.32);
+        targetZoom = Math.max(2.2, Math.min(5.2, fitZoom));
+      }
+      viewport = clampViewport(manifest.grid, {
+        centerLon,
+        centerLat,
+        zoom: targetZoom,
+        widthPx: w,
+        heightPx: h,
+      });
+      redrawCanvas();
+    });
+  }
+
   async function switchRegion(nextRegion: RegionSlug, keepCurrentPin = false) {
     if (playing) stopPlay();
     const prevRegion = activeRegion;
     const { sessionId, signal } = beginSession(`region.switch:${prevRegion}->${nextRegion}`);
     activeRegion = nextRegion;
+    if (nextRegion !== "nz") {
+      if (viewMode === "catchments") viewMode = "map";
+      highlightedCatchmentId = null;
+    }
     errorMsg = null;
     if (!keepCurrentPin) {
       if (pin) {
@@ -942,6 +1213,9 @@
         manifest: m,
         trace: isTraceEnabled(),
       } satisfies WorkerRequest);
+      if (nextRegion === "nz") {
+        void fetchNzCatchments(m, signal);
+      }
       redrawCanvas();
     } catch (err) {
       if (signal.aborted || sessionId !== activeSessionId) return;
@@ -952,6 +1226,10 @@
   function handleAddressSelect(addr: ResolvedAddress) {
     if (typeof addr.lat !== "number" || typeof addr.lon !== "number") return;
     locationError = null;
+    highlightedCatchmentId =
+      activeRegion === "nz" && showCatchments !== "off"
+        ? (findCatchmentAtLonLat(addr.lon, addr.lat)?.id ?? null)
+        : null;
     pin = {
       lon: addr.lon,
       lat: addr.lat,
@@ -1133,6 +1411,7 @@
 
   $effect(() => {
     void showPlaces;
+    void showCatchments;
     void placeLabelMode;
     void pinPanelOpen;
     if (viewMode === "map") {
@@ -1149,12 +1428,13 @@
           showIsobars,
           showWind,
           showPlaces,
+          showCatchments,
           placeLabelMode,
           pinPanelOpen,
           showTelemetry,
           windStride,
           playbackSpeed,
-          viewMode,
+          viewMode: viewMode === "catchments" ? "map" : viewMode,
           region: activeRegion,
           pin: pin ?? undefined,
           geoPrompted,
@@ -1402,6 +1682,9 @@
         if (disposed || signal.aborted || sessionId !== activeSessionId) return;
 
         manifest = m;
+        if (activeRegion === "nz") {
+          void fetchNzCatchments(m, signal);
+        }
         redrawCanvas();
         if (m.frames.length > 0) {
           const lastH = m.frames[m.frames.length - 1]!.hour;
@@ -1537,6 +1820,14 @@
             ) {
               inFlightCompute = null;
             }
+            const isCwxDecodeErr = /CWX1/i.test(msg.message);
+            if (isCwxDecodeErr && !autoHealedCacheForRun) {
+              autoHealedCacheForRun = true;
+              void evictRegionFrameCache(activeRegion).then(() => {
+                if (!disposed) void switchRegion(activeRegion, true);
+              });
+              return;
+            }
             errorMsg = msg.message;
           }
         };
@@ -1621,6 +1912,21 @@
         >
           Map
         </button>
+        {#if activeRegion === "nz" && catchmentsData}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "catchments"}
+            class="seg-btn"
+            class:active={viewMode === "catchments"}
+            onclick={() => {
+              if (playing) stopPlay();
+              viewMode = "catchments";
+            }}
+          >
+            Catchments
+          </button>
+        {/if}
       </div>
       <div
         class="seg-group region-group"
@@ -1701,6 +2007,37 @@
             </div>
           </div>
         {/if}
+        {#if activeRegion === "nz"}
+          <div class="settings-subrow">
+            <span class="settings-sublabel">NZ Catchments</span>
+            <div class="seg-group settings-seg" role="group" aria-label="NZ Catchments map overlay">
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={showCatchments === "off"}
+                onclick={() => (showCatchments = "off")}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={showCatchments === "hydro"}
+                onclick={() => (showCatchments = "hydro")}
+              >
+                Hydro
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={showCatchments === "all"}
+                onclick={() => (showCatchments = "all")}
+              >
+                All
+              </button>
+            </div>
+          </div>
+        {/if}
         <label class="stride">
           <span>Barb Density</span>
           <input type="range" min="3" max="8" step="1" bind:value={windStride} />
@@ -1730,6 +2067,17 @@
       onViewOnMap={handleViewOnMap}
       onShareLink={(targetHour, targetView) => void copyShareLink(targetHour, targetView)}
     />
+  {:else if viewMode === "catchments" && catchmentsData}
+    <CatchmentsView
+      payload={catchmentsData}
+      selectedId={selectedCatchmentId}
+      bind:groupFilter={catchmentGroupFilter}
+      bind:sortCol={catchmentSortCol}
+      bind:sortAsc={catchmentSortAsc}
+      bind:searchQuery={catchmentSearchQuery}
+      onSelectCatchment={(id) => (selectedCatchmentId = id)}
+      onViewOnMap={handleViewCatchmentOnMap}
+    />
   {:else}
   <main class="stage">
     {#if errorMsg}
@@ -1740,12 +2088,35 @@
           class="error-retry-btn"
           onclick={() => {
             errorMsg = null;
-            void switchRegion(activeRegion, true);
+            void evictRegionFrameCache(activeRegion).then(() => switchRegion(activeRegion, true));
           }}
         >
           Retry
         </button>
       </div>
+    {/if}
+
+    {#if activeRegion === "nz" && highlightedCatchmentId && !pinPanelOpen}
+      {@const hc = NZ_CATCHMENT_OUTLINE_BY_ID.get(highlightedCatchmentId)}
+      {@const hcRain72 = catchmentRain72hById?.get(highlightedCatchmentId)}
+      {#if hc}
+        <div class="catchment-chip">
+          <span>
+            Basin: <strong>{hc.name}</strong> ({hc.areaKm2.toLocaleString()} km²{#if hcRain72 !== undefined} · 72h {hcRain72.toFixed(1)} mm{/if})
+          </span>
+          <button
+            type="button"
+            class="catchment-chip-close"
+            aria-label="Clear highlighted catchment"
+            onclick={() => {
+              highlightedCatchmentId = null;
+              redrawCanvas();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      {/if}
     {/if}
 
     {#if manifest}
@@ -1849,13 +2220,7 @@
             <span>· {Number.isFinite(activeStation.rain6HrMm) ? activeStation.rain6HrMm.toFixed(1) : "0.0"} mm</span>
             <span>· {Number.isFinite(activeStation.prmslHpa) ? activeStation.prmslHpa.toFixed(0) : "—"} hPa</span>
           </div>
-          {#if lockedStation}
-            <button type="button" class="st-pin-btn" onclick={() => pinStation(activeStation)}>
-              Pin {stPlace.name}
-            </button>
-          {:else}
-            <div class="st-hint">Click dot to pin</div>
-          {/if}
+          <div class="st-hint">Click to pin</div>
         </div>
       {/if}
     {/if}
@@ -2042,6 +2407,95 @@
                 <strong>{pinSample.prmslHpa.toFixed(0)} hPa</strong>
               </div>
             </div>
+            {#if activeCatchmentForecast && activeCatchmentLive}
+              <div class="basin-card-section">
+                <div class="basin-card-head">
+                  <span class="basin-card-tag">
+                    {activeCatchmentForecast.name} · {activeCatchmentForecast.group === "hydro" ? "Hydro" : "River"} · {activeCatchmentForecast.areaKm2.toLocaleString()} km²
+                  </span>
+                  <button
+                    type="button"
+                    class="basin-card-clear"
+                    title="Clear basin highlight"
+                    onclick={() => {
+                      highlightedCatchmentId = null;
+                      redrawCanvas();
+                    }}
+                  >
+                    Clear ×
+                  </button>
+                </div>
+                <div class="readout-grid basin-grid">
+                  <div>
+                    <span class="k">Basin 3h</span>
+                    <strong>{activeCatchmentLive.rain3h.toFixed(1)} mm</strong>
+                  </div>
+                  <div>
+                    <span class="k">Next 24h / 72h</span>
+                    <strong>{activeCatchmentLive.next24Mm.toFixed(1)} / {activeCatchmentLive.next72Mm.toFixed(1)}</strong>
+                  </div>
+                  <div>
+                    <span class="k">Rain Input</span>
+                    <strong>
+                      {#if activeCatchmentLive.rainInputM3s >= 10}
+                        {Math.round(activeCatchmentLive.rainInputM3s)} m³/s
+                      {:else}
+                        {activeCatchmentLive.rainInputM3s.toFixed(1)} m³/s
+                      {/if}
+                    </strong>
+                  </div>
+                </div>
+                <div class="basin-card-note">
+                  {#if activeCatchmentLive.tempC !== null}Basin avg {activeCatchmentLive.tempC.toFixed(1)}°C{" · "}{/if}Next 72h ~{activeCatchmentLive.vol72Mm3 >= 10 ? Math.round(activeCatchmentLive.vol72Mm3) : activeCatchmentLive.vol72Mm3.toFixed(1)} Mm³ (model rain, not gauged flow).
+                </div>
+                {#if catchmentsData && activeCatchmentForecast.precipMm.length > 0}
+                  {@const cBars = activeCatchmentForecast.precipMm}
+                  {@const cHours = catchmentsData.hours}
+                  {@const cMax = Math.max(5, ...cBars)}
+                  {@const hFirst = cHours[0] ?? 3}
+                  {@const hLast = cHours[cHours.length - 1] ?? 240}
+                  {@const playX = hLast > hFirst ? Math.max(0, Math.min(240, ((hourFloat - hFirst) / (hLast - hFirst)) * 240)) : 0}
+                  <svg
+                    class="basin-mini-spark"
+                    viewBox="0 0 240 32"
+                    preserveAspectRatio="none"
+                    role="slider"
+                    tabindex="0"
+                    aria-label="{activeCatchmentForecast.name} 10-day 3-hourly rainfall — click to jump to time"
+                    aria-valuemin={hFirst}
+                    aria-valuemax={hLast}
+                    aria-valuenow={Math.round(hourFloat)}
+                    onpointerdown={handleBasinMiniChartDown}
+                    onpointermove={handleBasinMiniChartMove}
+                    onpointerup={handleBasinMiniChartUp}
+                    onpointercancel={handleBasinMiniChartUp}
+                  >
+                    {#each cBars as mm, i}
+                      {@const bw = 240 / cBars.length}
+                      {@const bh = Math.max(mm > 0 ? 1.5 : 0.8, (mm / cMax) * 28)}
+                      <rect
+                        x={i * bw + 0.25}
+                        y={31 - bh}
+                        width={Math.max(0.8, bw - 0.5)}
+                        height={bh}
+                        rx="0.5"
+                        fill={catchmentBarColor(mm)}
+                        opacity="0.92"
+                      />
+                    {/each}
+                    <line
+                      x1={playX}
+                      y1="0"
+                      x2={playX}
+                      y2="32"
+                      stroke="#f8fafc"
+                      stroke-width="1.4"
+                      opacity="0.95"
+                    />
+                  </svg>
+                {/if}
+              </div>
+            {/if}
             <div class="readout-foot">
               <span class="disclaimer">
                 {modelResLabel} GFS model · not terrain-adjusted.
@@ -2202,6 +2656,10 @@
       <span class="desktop-only">Weather: NOAA/NCEP GFS {modelResLabel} (Public Domain) — model grid estimate, not official warnings</span>
       <span class="sep desktop-only">·</span>
       <span class="desktop-only">Addresses: LINZ (CC BY 4.0) &amp; G-NAF</span>
+      {#if activeRegion === "nz"}
+        <span class="sep desktop-only">·</span>
+        <span class="desktop-only">Catchments: NIWA REC2 (CC BY 4.0)</span>
+      {/if}
       <span class="sep mobile-only">·</span>
       <span class="mobile-only">GFS {modelResLabel} model</span>
       <button class="legal-btn" onclick={() => (aboutOpen = true)}>Disclaimer & Licenses</button>
@@ -2252,6 +2710,14 @@
                 <strong>Basemap Coastline, Places &amp; Time Zones:</strong> Made with
                 <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
                 1:10m Land, Populated Places &amp; Time Zones (Public Domain), simplified offline with <code>cosmkiwi-spatial-core</code>.
+              </li>
+              <li>
+                <strong>NZ Hydro &amp; River Catchments:</strong> Sourced from
+                <a href="https://data-niwa.opendata.arcgis.com/" target="_blank" rel="noopener noreferrer">NIWA</a>
+                <em>NZ Large Catchments</em> &amp; <em>River Environment Classification (REC2 V5)</em>
+                licensed under
+                <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>,
+                compiled offline with <code>@cosmkiwi/bun-polars</code>.
               </li>
             </ul>
           </section>
@@ -2579,24 +3045,6 @@
     font-size: 11px;
     color: #cbd5e1;
     font-variant-numeric: tabular-nums;
-  }
-
-  .st-pin-btn {
-    margin-top: 7px;
-    width: 100%;
-    padding: 5px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(96, 165, 250, 0.45);
-    background: rgba(37, 99, 235, 0.28);
-    color: #dbeafe;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .st-pin-btn:hover {
-    background: #2563eb;
-    color: #ffffff;
   }
 
   .st-hint {
@@ -3467,6 +3915,98 @@
       font-size: 10px;
       gap: 5px;
     }
+  }
+
+  .catchment-chip {
+    position: absolute;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    color: #e0f2fe;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  }
+
+  .catchment-chip-close {
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.95rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  .catchment-chip-close:hover {
+    color: #ffffff;
+  }
+
+  .basin-card-section {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(56, 189, 248, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .basin-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .basin-card-tag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #7dd3fc;
+  }
+
+  .basin-card-clear {
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.7rem;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  .basin-card-clear:hover {
+    color: #f8fafc;
+  }
+
+  .basin-grid strong {
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .basin-card-note {
+    font-size: 0.66rem;
+    color: #94a3b8;
+  }
+
+  .basin-mini-spark {
+    width: 100%;
+    height: 32px;
+    display: block;
+    margin-top: 2px;
+    background: rgba(2, 6, 23, 0.55);
+    border-radius: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    cursor: pointer;
+    touch-action: none;
   }
 
   @media (max-width: 520px) {

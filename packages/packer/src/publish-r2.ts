@@ -228,6 +228,24 @@ export async function publishRunToR2(
       }
     : null;
 
+  // Upload optional catchments.json sidecar (versioned under runId + atomic pointer) BEFORE manifest.json
+  if (manifest.catchmentsUrl) {
+    const localCatchments = Bun.file(join(outDir, manifest.catchmentsUrl));
+    if (await localCatchments.exists()) {
+      const catchmentsJson = await localCatchments.text();
+      await retryOp(() =>
+        writer.write(`${r2Prefix}/${manifest.catchmentsUrl}`, catchmentsJson, {
+          type: "application/json; charset=utf-8",
+        }),
+      );
+      await retryOp(() =>
+        writer.write(`data/${regionSlug}/catchments.json`, catchmentsJson, {
+          type: "application/json; charset=utf-8",
+        }),
+      );
+    }
+  }
+
   // Atomic cutover: publish manifest.json LAST with exact uploaded wireBytes & contentEncoding
   const updatedManifest: WeatherManifest = {
     ...manifest,

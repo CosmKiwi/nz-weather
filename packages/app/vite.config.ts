@@ -15,9 +15,9 @@ function localWeatherDataPlugin(): Plugin {
   const outRoot = resolve(__dirname, "..", "..", "out");
   const regionCandidates: Record<string, string[]> = {
     nz: [
+      resolve(outRoot, "run"),
       resolve(outRoot, "run", "nz"),
       resolve(outRoot, "run-nz"),
-      resolve(outRoot, "run"),
       resolve(outRoot, "smoke-nz"),
     ],
     "au-east": [

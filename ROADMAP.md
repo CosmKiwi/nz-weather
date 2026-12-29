@@ -58,13 +58,23 @@
 
 ---
 
-## `v0.2.7` & `v0.2.8` — Operational Reliability & Zero-Jitter Cron Dispatch (Shipped)
+## `v0.2.7` – `v0.2.12` — Operational Reliability, Share Links & Dynamic OG Cards (Shipped)
 
 - [x] **Cloudflare Cron Trigger → GitHub Actions `workflow_dispatch` (`v0.2.8`):** Separated scheduling from execution — `[triggers] crons = ["15 5,11,17,23 * * *"]` + `[observability] enabled = true` in `packages/worker/wrangler.toml` fires `ingest-gfs.yml` on the exact minute (`GFS_SOURCE=s3`, ~1m 32s for all 5 regions), persists `data/_cron_status.json` to R2 (surfaced in `GET /health?deep=1`), and throws on non-2xx so Cloudflare Cron Events flags failures red.
 - [x] **Provider-Neutral GCP Cloud Run Job Fallback (`v0.2.7`):** Added multi-stage `deploy/gcp/Dockerfile`, `deploy/gcp/cloudbuild.yaml`, 5-region resilient `scripts/ingest-all.ts`, and `docs/gcp-cloud-run-ingest.md`, plus NOAA GCS mirror + S3 fallback (`--source auto|gcs|s3`) and 3-attempt exponential backoff retries.
 - [x] **Automatic R2 Old-Run Pruning (`--retain-runs 4`):** Count-based retention in `publish-r2.ts` pruning only `YYYYMMDDTHHZ/` prefixes older than the latest 4 cycles after atomic `manifest.json` publication — explicitly protecting the active `runId`, `manifest.json`, and sibling region prefixes.
 - [x] **One-Tap Error Retry, Deep `/health?deep=1` & Forecast Icon Alignment:** Added `Retry` button to the app's error banner, `GET /health?deep=1` (`no-store`) reporting `cronStatus` + per-region `runId`/`stale` across all 5 regions, and aligned Forecast day-card icons with 6-hour period rain thresholds.
-- [x] **Shareable Forecast Links, Dual Local Time & Dynamic OG Cards (`v0.2.9`):** Rollover-safe `?place=MEL&t=2026-12-26T06Z&view=map` and `?lat=...&lon=...&label=...` share links from the Map pinned card, Forecast header, and every daily Forecast card; dual timezone display when pinned location differs from user locale; dynamic edge-rewritten Open Graph meta tags in `packages/worker`; and `cosm.kiwi` + GitHub footer links.
+- [x] **Shareable Forecast Links, Dual Local Time & Dynamic Weather-Mood OG Cards (`v0.2.9`–`v0.2.12`):** Rollover-safe `?place=MEL&t=2026-12-26T06Z&view=map` and `?lat=...&lon=...&label=...` share links from the Map pinned card, Forecast header, and every daily Forecast card; Natural Earth 1:10m Oceania timezone polygons (`cosmkiwi-spatial-core`) with dual local time display; edge-rewritten Open Graph `og:title` live weather stats + dynamic Cosm Kiwi weather-mood `og:image` (`og-sunny`, `og-wind`, `og-cloudy`, `og-snow`, `og-preview`); `cosm.kiwi` + GitHub footer links; and Service Worker `v3` cache eviction.
+
+---
+
+## `v0.3.0` — NZ Hydro & River Catchment Weather Intelligence (Shipped)
+
+- [x] **Offline Catchment Compiler (`scripts/build-catchments.ts`):** Compiled 35 major NZ catchments (19 Hydro storage basins including upstream REC2 dissolves for Lake Pukaki, Tekapo, Ōhau, Benmore, Hāwea, Wānaka, Wakatipu, Te Anau, Manapōuri, Taupō, Tongariro, Waikaremoana, Coleridge, Cobb + 16 flood/civic river basins) from NIWA REC2 V5 / NZ Large Catchments (CC BY 4.0) using `@cosmkiwi/bun-polars@0.3.1` (`gridPolygonWeights()`, GeoParquet 1.1.0) and `@cosmkiwi/edge-spatial-wasm@0.3.1` (`simplifyWkb`), verified to `1.0 ± 1e-12` weight conservation and exact `CWX1` `(row, col)` alignment.
+- [x] **Packer Catchment Sidecar (`packages/packer`):** Computes area-weighted `catchments.json` across `f003..f240` in `< 2 ms` per NZ run, publishes `data/{runId}/catchments.json` + atomic `data/nz/catchments.json` to R2, and exposes optional `catchmentsUrl` on `manifest.json`.
+- [x] **Edge REST API & MCP Tool (`packages/worker`):** Added `GET /api/catchments` (`?group=hydro|river|all`, `?sort=h24|h72|h120|h240|name`, `?id=<slug>`) and MCP `nz_weather_catchment_forecast` (diacritic-insensitive fuzzy lookup + top-N wettest ranking) + updated `llms.txt` and `docs/edge-api-and-mcp.md`.
+- [x] **NZ Catchments UI & Self-Healing Service Worker Cache (`packages/app`):** Added `Catchments` tab on NZ (`All | Hydro | River` filter, sortable table, expandable 10-day rainfall bar sparkline, `View on Map →` polygon highlight) and automatic/one-tap region `FRAME_CACHE` eviction on `CWX1` decode error or `Retry`.
+- [x] **Offline Observed Gauge Sanity-Check (`scripts/check-catchment-gauges.ts`):** Standalone ORC AQUARIUS (`envdata.orc.govt.nz`) comparison helper for Clutha / Hāwea / Wānaka / Kawarau anchor sites.
 
 ---
 

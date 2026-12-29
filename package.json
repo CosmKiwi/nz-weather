@@ -21,6 +21,7 @@
     "bump": "bun scripts/bump-version.ts"
   },
   "devDependencies": {
+    "@cosmkiwi/bun-polars": "^0.3.1",
     "@types/bun": "^1.5.0",
     "typedoc": "^0.28.20",
     "typescript": "^5.9.3"
