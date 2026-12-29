@@ -5,6 +5,7 @@
     "": {
       "name": "nz-weather-monorepo",
       "devDependencies": {
+        "@cosmkiwi/bun-polars": "^0.3.1",
         "@types/bun": "^1.5.0",
         "typedoc": "^0.28.20",
         "typescript": "^5.9.3",
@@ -12,10 +13,10 @@
     },
     "packages/app": {
       "name": "@cosmkiwi/nz-weather-app",
-      "version": "0.2.3",
+      "version": "0.2.12",
       "dependencies": {
         "@cosmkiwi/anz-address-svelte": "^0.4.4",
-        "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
+        "@cosmkiwi/edge-spatial-wasm": "^0.3.1",
         "@cosmkiwi/nz-weather": "workspace:*",
       },
       "devDependencies": {
@@ -27,21 +28,21 @@
     },
     "packages/core": {
       "name": "@cosmkiwi/nz-weather",
-      "version": "0.2.3",
+      "version": "0.2.12",
       "devDependencies": {
-        "@cosmkiwi/edge-spatial-wasm": "^0.2.8",
+        "@cosmkiwi/edge-spatial-wasm": "^0.3.1",
       },
     },
     "packages/packer": {
       "name": "@cosmkiwi/nz-weather-pack",
-      "version": "0.2.3",
+      "version": "0.2.12",
       "dependencies": {
         "@cosmkiwi/nz-weather": "workspace:*",
       },
     },
     "packages/worker": {
       "name": "@cosmkiwi/nz-weather-worker",
-      "version": "0.2.3",
+      "version": "0.2.12",
       "dependencies": {
         "@cosmkiwi/nz-weather": "workspace:*",
       },
@@ -52,7 +53,19 @@
 
     "@cosmkiwi/anz-address-svelte": ["@cosmkiwi/anz-address-svelte@0.4.4", "", { "dependencies": { "@cosmkiwi/anz-address": "^0.4.4" }, "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-AOIFNOv2wLly06jtAZceTaoBTofwPjTNkMHvhAtIeo5IeMqrJHekpEhj8SMoB6QoF63NZVTsgZ04VuE2Ri1kpA=="],
 
-    "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.2.8", "", {}, "sha512-YiE5CeNVd5zEkuqaQRT2TdJU+moKv24RNRHGtNXwIaf5+wK1rXIy0pUyUS+6qB5cpFCGCHlrRtA16+buRhvRsQ=="],
+    "@cosmkiwi/bun-polars": ["@cosmkiwi/bun-polars@0.3.1", "", { "optionalDependencies": { "@cosmkiwi/bun-polars-darwin-arm64": "0.3.1", "@cosmkiwi/bun-polars-darwin-x64": "0.3.1", "@cosmkiwi/bun-polars-linux-arm64": "0.3.1", "@cosmkiwi/bun-polars-linux-x64": "0.3.1", "@cosmkiwi/bun-polars-win32-x64": "0.3.1" } }, "sha512-rPJsU1FXP83OeAu5wupMedRpn4tanlbjG/DLD8OpIIiky/Ut65kARc4C/n20GBXKSh8hKfTHXFKmFBABl9n2DA=="],
+
+    "@cosmkiwi/bun-polars-darwin-arm64": ["@cosmkiwi/bun-polars-darwin-arm64@0.3.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-3r6FiPXvHijdZo1xrinSiPk9aYpboxhS+wtTaXz8ssC+b08pv/xdg5Z1EMaePezsFI3ErOuY90FGV0hW+UcKCg=="],
+
+    "@cosmkiwi/bun-polars-darwin-x64": ["@cosmkiwi/bun-polars-darwin-x64@0.3.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-NUY/iQmqT/JAffgT2WVehTc8PnGQx0oDJo1+4S6IaNGOoAW/jSJCPlfjtVRqDgJphJWs9DLC28T1abi7SMZqUA=="],
+
+    "@cosmkiwi/bun-polars-linux-arm64": ["@cosmkiwi/bun-polars-linux-arm64@0.3.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-GX4N27fpEOBrPJn+6Cbadogeo/ZQyseRwKh027ON8RzCT3/ch+cLD8pS/4vdNZfNBRR48k8bvJysUhWV0p6gDw=="],
+
+    "@cosmkiwi/bun-polars-linux-x64": ["@cosmkiwi/bun-polars-linux-x64@0.3.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-KSc+6Du0pNM1zoDVGuAPoEXwS7I0RNdON47NGhBlnBxHaJpEB29E7xLRqiqSLqL9/Ftml7+HnbAqpAcbekbA4A=="],
+
+    "@cosmkiwi/bun-polars-win32-x64": ["@cosmkiwi/bun-polars-win32-x64@0.3.1", "", { "os": "win32", "cpu": "x64" }, "sha512-rjX37QUIGBv8a5c7vaoGsxt7NSPBPrjHZuVrexAIAmFqQwk3xRLMwRwxW1ovNCiplH99fe8mRD/n7YmcpwXi9A=="],
+
+    "@cosmkiwi/edge-spatial-wasm": ["@cosmkiwi/edge-spatial-wasm@0.3.1", "", {}, "sha512-hMsvHDhC1hoGkmfbUsm9e2pr6GUlRQGo7yYe2zWJLYRCKx1/HCaLTSkTLBst/4Ecm79vOXsXt6bTWOUctaB3hA=="],
 
     "@cosmkiwi/nz-weather": ["@cosmkiwi/nz-weather@workspace:packages/core"],
 

@@ -68,9 +68,17 @@
 
 ---
 
-## `v0.3.x+` — Multi-Model, Low-Latency & Spatial Intelligence
+## `v0.3.0` — NZ Hydro & River Catchment Weather Intelligence (Shipped)
 
-- [ ] **Self-Healing Service Worker Frame Cache:** When the app catches a `CWX1` frame decode error (or when the user taps `Retry` on the error banner), automatically evict the affected region's entries from `FRAME_CACHE` (`CacheStorage`) and re-fetch fresh from the network — preserving instant offline loads while guaranteeing one-tap recovery if a corrupted payload ever lands in client cache.
+- [x] **Offline Catchment Compiler (`scripts/build-catchments.ts`):** Compiled 35 major NZ catchments (19 Hydro storage basins including upstream REC2 dissolves for Lake Pukaki, Tekapo, Ōhau, Benmore, Hāwea, Wānaka, Wakatipu, Te Anau, Manapōuri, Taupō, Tongariro, Waikaremoana, Coleridge, Cobb + 16 flood/civic river basins) from NIWA REC2 V5 / NZ Large Catchments (CC BY 4.0) using `@cosmkiwi/bun-polars@0.3.1` (`gridPolygonWeights()`, GeoParquet 1.1.0) and `@cosmkiwi/edge-spatial-wasm@0.3.1` (`simplifyWkb`), verified to `1.0 ± 1e-12` weight conservation and exact `CWX1` `(row, col)` alignment.
+- [x] **Packer Catchment Sidecar (`packages/packer`):** Computes area-weighted `catchments.json` across `f003..f240` in `< 2 ms` per NZ run, publishes `data/{runId}/catchments.json` + atomic `data/nz/catchments.json` to R2, and exposes optional `catchmentsUrl` on `manifest.json`.
+- [x] **Edge REST API & MCP Tool (`packages/worker`):** Added `GET /api/catchments` (`?group=hydro|river|all`, `?sort=h24|h72|h120|h240|name`, `?id=<slug>`) and MCP `nz_weather_catchment_forecast` (diacritic-insensitive fuzzy lookup + top-N wettest ranking) + updated `llms.txt` and `docs/edge-api-and-mcp.md`.
+- [x] **NZ Catchments UI & Self-Healing Service Worker Cache (`packages/app`):** Added `Catchments` tab on NZ (`All | Hydro | River` filter, sortable table, expandable 10-day rainfall bar sparkline, `View on Map →` polygon highlight) and automatic/one-tap region `FRAME_CACHE` eviction on `CWX1` decode error or `Retry`.
+- [x] **Offline Observed Gauge Sanity-Check (`scripts/check-catchment-gauges.ts`):** Standalone ORC AQUARIUS (`envdata.orc.govt.nz`) comparison helper for Clutha / Hāwea / Wānaka / Kawarau anchor sites.
+
+---
+
+## `v0.3.x+` — Multi-Model, Low-Latency & Spatial Intelligence
 
 - [ ] **Multi-Model Ingestion (ECMWF Open Data / ICON):** Leverage `grib`'s already-enabled `wasm-default` (`rust-aec` CCSDS + `hayro-jpeg2000`) to ingest ECMWF IFS 0.25° alongside NOAA GFS.
 - [ ] **Sub-10-Second Per-Hour Ingest:** AWS Lambda in `us-east-1` subscribed to NOAA's public GFS SNS topic (`NewGFSObject`) publishing each forecast hour incrementally within 2–5 seconds of arrival.

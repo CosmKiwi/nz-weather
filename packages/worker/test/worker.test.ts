@@ -657,4 +657,218 @@ describe("nz-weather Cloudflare Worker", () => {
     expect(html).toContain('property="og:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg"');
     expect(html).toContain('name="twitter:image" content="https://cosm.kiwi/nz-weather/og-preview.jpg"');
   });
+
+  test("GET /api/catchments serves filtered/sorted summaries, single-ID series, and 404 for unknown ID", async () => {
+    const sampleCatchments = {
+      schemaVersion: 1,
+      runId: "20261229T00Z",
+      issuedAt: "2026-12-29T00:00:00Z",
+      region: "nz",
+      generatedAt: "2026-12-29T05:00:00Z",
+      model: "NOAA GFS 0.25°",
+      disclaimer: "Area-weighted 0.25° GFS synoptic model estimate.",
+      hours: [3, 6, 9, 12],
+      catchments: [
+        {
+          id: "pukaki",
+          name: "Lake Pukaki",
+          region: "Canterbury",
+          group: "hydro",
+          areaKm2: 1363,
+          centroid: [-43.88, 170.14],
+          cellCount: 9,
+          totalsMm: { h24: 18.4, h72: 64.2, h120: 82.0, h240: 110.5 },
+          peak3hMm: 9.2,
+          peak3hHour: 18,
+          meanTemp24hC: 11.3,
+          precipMm: [2.1, 4.3, 6.0, 6.0],
+          tmp2mC: [10.5, 11.2, 12.0, 11.5],
+        },
+        {
+          id: "ohau",
+          name: "Lake Ōhau",
+          region: "Canterbury / Otago",
+          group: "hydro",
+          areaKm2: 1085,
+          centroid: [-44.12, 169.82],
+          cellCount: 7,
+          totalsMm: { h24: 25.0, h72: 45.0, h120: 55.0, h240: 80.0 },
+          peak3hMm: 11.0,
+          peak3hHour: 9,
+          meanTemp24hC: 10.1,
+          precipMm: [5.0, 6.0, 11.0, 3.0],
+          tmp2mC: [9.8, 10.0, 10.5, 10.1],
+        },
+        {
+          id: "wairoa-hb",
+          name: "Wairoa (Hawke's Bay)",
+          region: "Hawke's Bay",
+          group: "river",
+          areaKm2: 3674,
+          centroid: [-38.85, 177.25],
+          cellCount: 16,
+          totalsMm: { h24: 12.0, h72: 88.5, h120: 95.0, h240: 120.0 },
+          peak3hMm: 14.5,
+          peak3hHour: 48,
+          meanTemp24hC: 18.7,
+          precipMm: [3.0, 3.0, 3.0, 3.0],
+          tmp2mC: [18.0, 18.5, 19.2, 19.1],
+        },
+      ],
+    };
+
+    const env = {
+      WEATHER_BUCKET: makeMockBucket({
+        "data/nz/catchments.json": {
+          data: new TextEncoder().encode(JSON.stringify(sampleCatchments)),
+          contentType: "application/json; charset=utf-8",
+        },
+      }),
+    };
+
+    // Default list: sorted by h72 descending, omits precipMm/tmp2mC arrays
+    const resList = await worker.fetch(new Request("https://example.com/api/catchments"), env);
+    expect(resList.status).toBe(200);
+    const listBody = (await resList.json()) as {
+      runId: string;
+      count: number;
+      catchments: Array<{ id: string; precipMm?: number[] }>;
+    };
+    expect(listBody.runId).toBe("20261229T00Z");
+    expect(listBody.count).toBe(3);
+    expect(listBody.catchments.map((c) => c.id)).toEqual(["wairoa-hb", "pukaki", "ohau"]);
+    expect(listBody.catchments[0]!.precipMm).toBeUndefined();
+
+    // Filter group=hydro & sort=h24
+    const resHydro = await worker.fetch(
+      new Request("https://example.com/api/catchments?group=hydro&sort=h24"),
+      env,
+    );
+    expect(resHydro.status).toBe(200);
+    const hydroBody = (await resHydro.json()) as { catchments: Array<{ id: string }> };
+    expect(hydroBody.catchments.map((c) => c.id)).toEqual(["ohau", "pukaki"]);
+
+    // Single ID returns full time series
+    const resOne = await worker.fetch(
+      new Request("https://example.com/api/catchments?id=pukaki"),
+      env,
+    );
+    expect(resOne.status).toBe(200);
+    const oneBody = (await resOne.json()) as {
+      hours: number[];
+      catchment: { id: string; precipMm: number[]; tmp2mC: number[] };
+    };
+    expect(oneBody.hours).toEqual([3, 6, 9, 12]);
+    expect(oneBody.catchment.id).toBe("pukaki");
+    expect(oneBody.catchment.precipMm).toEqual([2.1, 4.3, 6.0, 6.0]);
+
+    // Unknown ID returns 404
+    const res404 = await worker.fetch(
+      new Request("https://example.com/api/catchments?id=does-not-exist"),
+      env,
+    );
+    expect(res404.status).toBe(404);
+  });
+
+  test("MCP nz_weather_catchment_forecast supports fuzzy macron-free lookup and top-N ranking", async () => {
+    const sampleCatchments = {
+      schemaVersion: 1,
+      runId: "20261229T00Z",
+      issuedAt: "2026-12-29T00:00:00Z",
+      region: "nz",
+      generatedAt: "2026-12-29T05:00:00Z",
+      model: "NOAA GFS 0.25°",
+      disclaimer: "Area-weighted 0.25° GFS synoptic model estimate.",
+      hours: [3, 6],
+      catchments: [
+        {
+          id: "ohau",
+          name: "Lake Ōhau",
+          region: "Canterbury / Otago",
+          group: "hydro",
+          areaKm2: 1085,
+          centroid: [-44.12, 169.82],
+          cellCount: 7,
+          totalsMm: { h24: 25.0, h72: 45.0, h120: 55.0, h240: 80.0 },
+          peak3hMm: 11.0,
+          peak3hHour: 9,
+          meanTemp24hC: 10.1,
+          precipMm: [5.0, 6.0],
+          tmp2mC: [9.8, 10.0],
+        },
+        {
+          id: "pukaki",
+          name: "Lake Pukaki",
+          region: "Canterbury",
+          group: "hydro",
+          areaKm2: 1363,
+          centroid: [-43.88, 170.14],
+          cellCount: 9,
+          totalsMm: { h24: 18.4, h72: 64.2, h120: 82.0, h240: 110.5 },
+          peak3hMm: 9.2,
+          peak3hHour: 18,
+          meanTemp24hC: 11.3,
+          precipMm: [2.1, 4.3],
+          tmp2mC: [10.5, 11.2],
+        },
+      ],
+    };
+
+    const env = {
+      WEATHER_BUCKET: makeMockBucket({
+        "data/nz/catchments.json": {
+          data: new TextEncoder().encode(JSON.stringify(sampleCatchments)),
+          contentType: "application/json; charset=utf-8",
+        },
+      }),
+    };
+
+    // Fuzzy macron-free name lookup ("Ohau" -> "Lake Ōhau")
+    const resFuzzy = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: { name: "nz_weather_catchment_forecast", arguments: { name: "Ohau" } },
+        }),
+      }),
+      env,
+    );
+    expect(resFuzzy.status).toBe(200);
+    const fuzzyJson = (await resFuzzy.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const fuzzyData = JSON.parse(fuzzyJson.result.content[0]!.text) as {
+      catchment: { id: string; name: string };
+    };
+    expect(fuzzyData.catchment.id).toBe("ohau");
+
+    // Top-1 wettest hydro over 72h
+    const resTop = await worker.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "nz_weather_catchment_forecast",
+            arguments: { group: "hydro", window: "72h", limit: 1 },
+          },
+        }),
+      }),
+      env,
+    );
+    const topJson = (await resTop.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const topData = JSON.parse(topJson.result.content[0]!.text) as {
+      catchments: Array<{ id: string }>;
+    };
+    expect(topData.catchments.map((c) => c.id)).toEqual(["pukaki"]);
+  });
 });

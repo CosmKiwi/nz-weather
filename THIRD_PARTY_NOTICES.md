@@ -23,6 +23,11 @@ It incorporates or consumes the following third-party open data and open-source 
    - **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
    - **Usage:** Optional address-pinning autocomplete in `packages/app` (`@cosmkiwi/nz-weather-app`). Not bundled in `@cosmkiwi/nz-weather` (`packages/core`).
 
+4. **NIWA *NZ Large Catchments* & *River Environment Classification (REC2 V5)* Watersheds**
+   - **Source:** National Institute of Water and Atmospheric Research (NIWA / Earth Sciences New Zealand) — `NZ_Large_Catchments` and `REC2_Layers` ArcGIS Open Data FeatureServers (`https://data-niwa.opendata.arcgis.com/`)
+   - **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+   - **Usage:** Offline-compiled into exact `cos(lat)`-weighted GFS grid-to-catchment sparse weights (`packages/packer/data/nz-catchments-weights.json`) and simplified catchment boundary outlines (`packages/app/src/map/catchments.ts`) via `@cosmkiwi/bun-polars` and `@cosmkiwi/edge-spatial-wasm`. Not bundled in `@cosmkiwi/nz-weather` (`packages/core`).
+
 ---
 
 ## Key Open-Source Dependencies

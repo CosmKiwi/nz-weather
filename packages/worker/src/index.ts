@@ -5,6 +5,8 @@ import {
   detectRegionForCoordinate,
   getRegionProfile,
   windFromUV,
+  type CatchmentForecast,
+  type CatchmentsPayload,
   type GridSpec,
   type RegionSlug,
   type WeatherManifest,
@@ -387,17 +389,22 @@ export function isSafeDataKey(key: string): boolean {
 }
 
 function buildDataHeaders(key: string, meta: R2ObjectMetaLike): Headers {
-  const isManifest = key === "data/manifest.json" || key.endsWith("/manifest.json");
+  const isJson = key.endsWith(".json");
+  const isMutablePointer =
+    key === "data/manifest.json" ||
+    key.endsWith("/manifest.json") ||
+    key === "data/nz/catchments.json" ||
+    key === "data/catchments.json";
   const headers = new Headers(CORS_HEADERS);
   headers.set(
     "Content-Type",
     meta.httpMetadata?.contentType ??
-      (isManifest ? "application/json; charset=utf-8" : "application/octet-stream"),
+      (isJson ? "application/json; charset=utf-8" : "application/octet-stream"),
   );
   headers.set(
     "Cache-Control",
     meta.httpMetadata?.cacheControl ??
-      (isManifest ? "public, max-age=60" : "public, max-age=31536000, immutable"),
+      (isMutablePointer ? "public, max-age=60" : "public, max-age=31536000, immutable"),
   );
   if (meta.httpMetadata?.contentEncoding) {
     headers.set("Content-Encoding", meta.httpMetadata.contentEncoding);
@@ -600,6 +607,71 @@ async function queryPointForecast(
   };
 }
 
+async function readCatchments(bucket: R2BucketLike): Promise<CatchmentsPayload | null> {
+  const obj =
+    (await bucket.get("data/nz/catchments.json")) ?? (await bucket.get("data/catchments.json"));
+  if (!obj) return null;
+  return JSON.parse(await obj.text()) as CatchmentsPayload;
+}
+
+function foldDiacritics(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+type CatchmentSortKey = "h24" | "h72" | "h120" | "h240" | "name";
+
+function summarizeCatchment(c: CatchmentForecast) {
+  return {
+    id: c.id,
+    name: c.name,
+    region: c.region,
+    group: c.group,
+    areaKm2: c.areaKm2,
+    centroid: c.centroid,
+    cellCount: c.cellCount,
+    totalsMm: c.totalsMm,
+    peak3hMm: c.peak3hMm,
+    peak3hHour: c.peak3hHour,
+    meanTemp24hC: c.meanTemp24hC,
+  };
+}
+
+function sortCatchments(
+  list: readonly CatchmentForecast[],
+  sort: CatchmentSortKey,
+): CatchmentForecast[] {
+  const copy = [...list];
+  if (sort === "name") {
+    copy.sort((a, b) => a.name.localeCompare(b.name));
+  } else {
+    copy.sort((a, b) => b.totalsMm[sort] - a.totalsMm[sort] || a.name.localeCompare(b.name));
+  }
+  return copy;
+}
+
+function findCatchmentByIdOrName(
+  catchments: readonly CatchmentForecast[],
+  query: string,
+): CatchmentForecast | null {
+  const norm = foldDiacritics(query);
+  if (!norm) return null;
+  // Exact id or name match first
+  const exact = catchments.find(
+    (c) => foldDiacritics(c.id) === norm || foldDiacritics(c.name) === norm,
+  );
+  if (exact) return exact;
+  // Substring match (e.g. "Pukaki" -> "Lake Pukaki", "Ohau" -> "Lake Ōhau", "Wairoa" -> "Wairoa (Hawke's Bay)")
+  return (
+    catchments.find(
+      (c) => foldDiacritics(c.id).includes(norm) || foldDiacritics(c.name).includes(norm),
+    ) ?? null
+  );
+}
+
 const MCP_TOOLS = [
   {
     name: "nz_weather_manifest",
@@ -638,6 +710,39 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "nz_weather_catchment_forecast",
+    description:
+      "Returns area-weighted 0.25deg GFS rainfall and temperature forecasts for New Zealand's 35 major hydro storage basins (Waitaki, Pukaki, Tekapo, Ōhau, Benmore, Clutha, Hāwea, Wānaka, Wakatipu, Manapōuri, Te Anau, Taupō, etc.) and key flood/civic river catchments. Query a specific catchment by id or fuzzy name for its full 10-day time series, or omit id/name to rank the wettest catchments over 24h/72h/120h/240h.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "Optional catchment slug (e.g. 'pukaki', 'waitaki', 'clutha', 'wairoa-hb')",
+        },
+        name: {
+          type: "string",
+          description: "Optional fuzzy catchment name (e.g. 'Pukaki', 'Ohau', 'Clutha', 'Wairoa')",
+        },
+        group: {
+          type: "string",
+          enum: ["all", "hydro", "river"],
+          description: "Filter by catchment group when listing/ranking (default 'all')",
+        },
+        window: {
+          type: "string",
+          enum: ["24h", "72h", "120h", "240h"],
+          description: "Rainfall accumulation window to rank by when listing (default '72h')",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum number of catchments to return when listing (1..40, default 10)",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 async function handleMcp(request: Request, env: Env): Promise<Response> {
@@ -659,7 +764,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.2.12" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.3.0" },
         capabilities: { tools: {} },
       },
     });
@@ -732,6 +837,122 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
         id,
         result: {
           content: [{ type: "text", text: JSON.stringify(res.data, null, 2) }],
+        },
+      });
+    }
+
+    if (name === "nz_weather_catchment_forecast") {
+      const payload = await readCatchments(env.WEATHER_BUCKET);
+      if (!payload) {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: "NZ catchments forecast data is unavailable" }],
+          },
+        });
+      }
+
+      const idArg = typeof args.id === "string" ? args.id.trim() : "";
+      const nameArg = typeof args.name === "string" ? args.name.trim() : "";
+      if (idArg || nameArg) {
+        const match = findCatchmentByIdOrName(payload.catchments, idArg || nameArg);
+        if (!match) {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: `Catchment not found: "${idArg || nameArg}"` }],
+            },
+          });
+        }
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    runId: payload.runId,
+                    issuedAt: payload.issuedAt,
+                    model: payload.model,
+                    disclaimer: payload.disclaimer,
+                    hours: payload.hours,
+                    catchment: match,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
+        });
+      }
+
+      const groupArg = typeof args.group === "string" ? args.group.trim().toLowerCase() : "all";
+      if (groupArg !== "all" && groupArg !== "hydro" && groupArg !== "river") {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: `Invalid group "${groupArg}" (expected all, hydro, or river)` }],
+          },
+        });
+      }
+      const windowArg = typeof args.window === "string" ? args.window.trim().toLowerCase() : "72h";
+      const windowToSort: Record<string, CatchmentSortKey> = {
+        "24h": "h24",
+        "72h": "h72",
+        "120h": "h120",
+        "240h": "h240",
+      };
+      const sortKey = windowToSort[windowArg];
+      if (!sortKey) {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: `Invalid window "${windowArg}" (expected 24h, 72h, 120h, or 240h)` }],
+          },
+        });
+      }
+      const limitRaw = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
+      const limit = Math.max(1, Math.min(40, limitRaw));
+      const filtered =
+        groupArg === "all"
+          ? payload.catchments
+          : payload.catchments.filter((c) => c.group === groupArg);
+      const ranked = sortCatchments(filtered, sortKey).slice(0, limit).map(summarizeCatchment);
+
+      return jsonResponse({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  runId: payload.runId,
+                  issuedAt: payload.issuedAt,
+                  model: payload.model,
+                  disclaimer: payload.disclaimer,
+                  group: groupArg,
+                  window: windowArg,
+                  count: ranked.length,
+                  catchments: ranked,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
         },
       });
     }
@@ -850,6 +1071,86 @@ export default {
       return jsonResponse(res.data, 200, { "Cache-Control": "public, max-age=60" });
     }
 
+    // 2b. Edge NZ Catchments REST API: GET /api/catchments[?id=&group=hydro|river|all&sort=h24|h72|h120|h240|name]
+    if (path === "/api/catchments" && request.method === "GET") {
+      const payload = await readCatchments(env.WEATHER_BUCKET);
+      if (!payload) {
+        return jsonResponse({ error: "NZ catchments forecast data is unavailable" }, 503);
+      }
+      const idParam = url.searchParams.get("id")?.trim() ?? "";
+      if (idParam.length > 0) {
+        const match = payload.catchments.find(
+          (c) => c.id.toLowerCase() === idParam.toLowerCase(),
+        );
+        if (!match) {
+          return jsonResponse({ error: `Catchment not found: "${idParam}"` }, 404);
+        }
+        return jsonResponse(
+          {
+            schemaVersion: payload.schemaVersion,
+            runId: payload.runId,
+            issuedAt: payload.issuedAt,
+            region: payload.region,
+            generatedAt: payload.generatedAt,
+            model: payload.model,
+            disclaimer: payload.disclaimer,
+            hours: payload.hours,
+            catchment: match,
+          },
+          200,
+          { "Cache-Control": "public, max-age=60" },
+        );
+      }
+
+      const groupParam = (url.searchParams.get("group")?.trim().toLowerCase() || "all") as
+        | "all"
+        | "hydro"
+        | "river";
+      if (groupParam !== "all" && groupParam !== "hydro" && groupParam !== "river") {
+        return jsonResponse(
+          { error: `Invalid group "${groupParam}" (expected all, hydro, or river)` },
+          400,
+        );
+      }
+      const sortParam = (url.searchParams.get("sort")?.trim().toLowerCase() || "h72") as CatchmentSortKey;
+      if (
+        sortParam !== "h24" &&
+        sortParam !== "h72" &&
+        sortParam !== "h120" &&
+        sortParam !== "h240" &&
+        sortParam !== "name"
+      ) {
+        return jsonResponse(
+          { error: `Invalid sort "${sortParam}" (expected h24, h72, h120, h240, or name)` },
+          400,
+        );
+      }
+
+      const filtered =
+        groupParam === "all"
+          ? payload.catchments
+          : payload.catchments.filter((c) => c.group === groupParam);
+      const sorted = sortCatchments(filtered, sortParam).map(summarizeCatchment);
+
+      return jsonResponse(
+        {
+          schemaVersion: payload.schemaVersion,
+          runId: payload.runId,
+          issuedAt: payload.issuedAt,
+          region: payload.region,
+          generatedAt: payload.generatedAt,
+          model: payload.model,
+          disclaimer: payload.disclaimer,
+          group: groupParam,
+          sort: sortParam,
+          count: sorted.length,
+          catchments: sorted,
+        },
+        200,
+        { "Cache-Control": "public, max-age=60" },
+      );
+    }
+
     // 3. JSON-RPC 2.0 MCP endpoint
     if (path === "/mcp" && request.method === "POST") {
       return handleMcp(request, env);
@@ -947,7 +1248,9 @@ export default {
         endpoints: [
           "/data/manifest.json",
           "/data/{runId}/f{FFF}.bin",
+          "/data/nz/catchments.json",
           "/api/point",
+          "/api/catchments",
           "/mcp",
           "/llms.txt",
           "/llms-full.txt",

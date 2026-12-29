@@ -5,7 +5,7 @@
 
 High-signal, zero-bloat New Zealand, Australia & South-West Pacific weather infrastructure: streaming NOAA GFS 0.25° byte-range ingestion, compact 6-plane `CWX1` binary frames on Cloudflare R2, a Cloudflare Worker REST + MCP edge API, and a 60 FPS Svelte 5 PWA powered by [`@cosmkiwi/edge-spatial-wasm`](https://github.com/CosmKiwi/bun-polars) and [`@cosmkiwi/anz-address-svelte`](https://github.com/CosmKiwi/anz-address).
 
-- **Live App & API:** [cosm.kiwi/nz-weather](https://cosm.kiwi/nz-weather/) · [`/api/point`](https://cosm.kiwi/nz-weather/api/point?lat=-41.29&lon=174.78&hour=6) · [`/llms.txt`](https://cosm.kiwi/nz-weather/llms.txt)
+- **Live App & API:** [cosm.kiwi/nz-weather](https://cosm.kiwi/nz-weather/) · [`/api/point`](https://cosm.kiwi/nz-weather/api/point?lat=-41.29&lon=174.78&hour=6) · [`/api/catchments`](https://cosm.kiwi/nz-weather/api/catchments?group=hydro&sort=h72) · [`/llms.txt`](https://cosm.kiwi/nz-weather/llms.txt)
 - **Guides:** [Wire Format (`CWX1`)](docs/wire-format.md) · [Edge API & MCP](docs/edge-api-and-mcp.md) · [Packer & Self-Hosting](docs/packer-and-self-hosting.md)
 - **Design & Milestones:** [ARCHITECTURE.md](ARCHITECTURE.md) · [ROADMAP.md](ROADMAP.md) · [ISSUES.md](ISSUES.md)
 - **API & LLM Docs:** [Docs Site](https://cosmkiwi.github.io/nz-weather/) · [`llms.txt`](https://cosmkiwi.github.io/nz-weather/llms.txt) · [`llms-full.txt`](https://cosmkiwi.github.io/nz-weather/llms-full.txt) · [AGENTS.md](AGENTS.md)
@@ -35,7 +35,9 @@ flowchart LR
 
 ---
 
-## Highlights (`v0.2.2`)
+## Highlights (`v0.3.0`)
+
+- **NZ Hydro & River Catchment Intelligence (`@cosmkiwi/bun-polars@0.3.1`):** 35 curated New Zealand hydro storage basins (Waitaki, Pukaki, Tekapo, Ōhau, Benmore, Clutha, Hāwea, Wānaka, Wakatipu, Manapōuri, Te Anau, Taupō, etc.) and flood/civic river catchments (NIWA REC2 V5, CC BY 4.0) pre-compiled via `gridPolygonWeights()` (`cos(lat)`-weighted), emitting `catchments.json` in `< 2 ms` per run, served via `GET /api/catchments`, MCP `nz_weather_catchment_forecast`, and an interactive `Catchments` tab with 10-day sparklines and map polygon highlights.
 
 - **5-Region Oceania Coverage:** Switch seamlessly between **`Oceania`** (`0.50°` synoptic overview from Perth to the Cook Islands), **`AU West`**, **`AU East`** (Hobart to Cape York), **`NZ`** (including antimeridian-safe Chatham Islands), and **`Pacific`** (New Caledonia, Vanuatu, Fiji, Tonga, Samoa, Niue, Tuvalu, Cook Islands).
 - **Streaming 10-Day GFS Ingest (`grib2-crop batch`):** Parallel 6-hour-pair packer (`f000..f240`, 81 frames) skipping ~99% of global GRIB2 files via `.idx` + HTTP `206` Range requests, decoded in-memory via a pooled pure-Rust `grib2-crop batch` worker (`grib 0.21.1` `wasm-default`, zero C/Fortran deps), encoding 6-plane `CWX1` (`prmsl`, `u10`, `v10`, `apcp`, `tmp2m`, `tcdc`) and publishing atomically to R2 (`gzip` default).
@@ -66,10 +68,14 @@ bun run dev:app
 # Point forecast (Wellington, +6h — includes tmp2mC and tcdcPct)
 curl "https://cosm.kiwi/nz-weather/api/point?lat=-41.2865&lon=174.7762&hour=6"
 
+# NZ hydro & river catchments (top wettest over 72h, or single-basin 10-day series)
+curl "https://cosm.kiwi/nz-weather/api/catchments?group=hydro&sort=h72"
+curl "https://cosm.kiwi/nz-weather/api/catchments?id=pukaki"
+
 # MCP tools/call (JSON-RPC 2.0)
 curl -X POST "https://cosm.kiwi/nz-weather/mcp" \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nz_weather_point_forecast","arguments":{"lat":-41.2865,"lon":174.7762,"hour":6}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nz_weather_catchment_forecast","arguments":{"name":"Pukaki"}}}'
 ```
 
 ---
