@@ -179,6 +179,53 @@
     return catchmentsData.catchments.find((c) => c.id === highlightedCatchmentId) ?? null;
   });
 
+  function catchmentBarColor(mm: number): string {
+    if (mm >= 15) return "#ef4444";
+    if (mm >= 8) return "#f59e0b";
+    if (mm >= 3) return "#38bdf8";
+    if (mm >= 0.5) return "#818cf8";
+    return "#334155";
+  }
+
+  let basinSparkDragging = false;
+
+  function scrubBasinMiniChart(event: PointerEvent) {
+    const hours = catchmentsData?.hours;
+    if (!hours || hours.length === 0) return;
+    const svg = event.currentTarget as SVGSVGElement;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const hFirst = hours[0] ?? minHour;
+    const hLast = hours[hours.length - 1] ?? maxHour;
+    const targetH = Math.max(minHour, Math.min(maxHour, hFirst + ratio * (hLast - hFirst)));
+    if (playing) stopPlay();
+    hourFloat = Math.round(targetH * 10) / 10;
+  }
+
+  function handleBasinMiniChartDown(event: PointerEvent) {
+    event.stopPropagation();
+    const svg = event.currentTarget as SVGSVGElement;
+    svg.setPointerCapture(event.pointerId);
+    basinSparkDragging = true;
+    scrubBasinMiniChart(event);
+  }
+
+  function handleBasinMiniChartMove(event: PointerEvent) {
+    if (!basinSparkDragging) return;
+    event.stopPropagation();
+    scrubBasinMiniChart(event);
+  }
+
+  function handleBasinMiniChartUp(event: PointerEvent) {
+    if (!basinSparkDragging) return;
+    basinSparkDragging = false;
+    const svg = event.currentTarget as SVGSVGElement;
+    if (svg.hasPointerCapture(event.pointerId)) {
+      svg.releasePointerCapture(event.pointerId);
+    }
+  }
+
   const activeCatchmentLive = $derived.by(() => {
     const c = activeCatchmentForecast;
     const hours = catchmentsData?.hours;
@@ -679,6 +726,10 @@
   function pinStation(st: RenderedStation) {
     const p = NZ_TASMAN_PLACES[st.placeIdx];
     if (!p) return;
+    highlightedCatchmentId =
+      activeRegion === "nz" && showCatchments !== "off"
+        ? (findCatchmentAtLonLat(p.lon, p.lat)?.id ?? null)
+        : null;
     pin = { lon: p.lon, lat: p.lat, label: p.name };
     lockedStation = null;
     hoveredStation = null;
@@ -687,6 +738,7 @@
   }
 
   function unpinLocation() {
+    highlightedCatchmentId = null;
     pin = null;
     pinSample = null;
     timelineSamples = [];
@@ -781,22 +833,15 @@
     ) {
       return;
     }
-    if (activeRegion === "nz" && showCatchments !== "off") {
-      const hitCatchment = findCatchmentAtLonLat(lon, lat);
-      if (hitCatchment) {
-        highlightedCatchmentId = hitCatchment.id;
-        selectedCatchmentId = hitCatchment.id;
-        pin = { lon: hitCatchment.centroid[1], lat: hitCatchment.centroid[0], label: hitCatchment.name };
-        requestCompute();
-        requestTimelineSample();
-        redrawCanvas();
-        return;
-      }
-    }
+    const hitCatchment =
+      activeRegion === "nz" && showCatchments !== "off" ? findCatchmentAtLonLat(lon, lat) : null;
+    highlightedCatchmentId = hitCatchment?.id ?? null;
+    if (hitCatchment) selectedCatchmentId = hitCatchment.id;
     const displayLon = lon > 180 ? `${(360 - lon).toFixed(2)}°W` : `${lon.toFixed(2)}°E`;
     pin = { lon, lat, label: `${Math.abs(lat).toFixed(2)}°S, ${displayLon}` };
     requestCompute();
     requestTimelineSample();
+    redrawCanvas();
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -907,12 +952,7 @@
         const hitRadius = event.pointerType === "touch" ? 20 : 14;
         const stationHit = showPlaces ? findStationAt(pt.x, pt.y, hitRadius) : null;
         if (stationHit) {
-          lockedStation =
-            lockedStation?.placeIdx === stationHit.placeIdx ? null : stationHit;
-          redrawCanvas();
-        } else if (lockedStation) {
-          lockedStation = null;
-          redrawCanvas();
+          pinStation(stationHit);
         } else {
           pinAtCanvasPoint(pt.x, pt.y);
         }
@@ -1186,6 +1226,10 @@
   function handleAddressSelect(addr: ResolvedAddress) {
     if (typeof addr.lat !== "number" || typeof addr.lon !== "number") return;
     locationError = null;
+    highlightedCatchmentId =
+      activeRegion === "nz" && showCatchments !== "off"
+        ? (findCatchmentAtLonLat(addr.lon, addr.lat)?.id ?? null)
+        : null;
     pin = {
       lon: addr.lon,
       lat: addr.lat,
@@ -2176,13 +2220,7 @@
             <span>· {Number.isFinite(activeStation.rain6HrMm) ? activeStation.rain6HrMm.toFixed(1) : "0.0"} mm</span>
             <span>· {Number.isFinite(activeStation.prmslHpa) ? activeStation.prmslHpa.toFixed(0) : "—"} hPa</span>
           </div>
-          {#if lockedStation}
-            <button type="button" class="st-pin-btn" onclick={() => pinStation(activeStation)}>
-              Pin {stPlace.name}
-            </button>
-          {:else}
-            <div class="st-hint">Click dot to pin</div>
-          {/if}
+          <div class="st-hint">Click to pin</div>
         </div>
       {/if}
     {/if}
@@ -2373,7 +2411,7 @@
               <div class="basin-card-section">
                 <div class="basin-card-head">
                   <span class="basin-card-tag">
-                    {activeCatchmentForecast.group === "hydro" ? "Hydro" : "River"} Basin · {activeCatchmentForecast.areaKm2.toLocaleString()} km²
+                    {activeCatchmentForecast.name} · {activeCatchmentForecast.group === "hydro" ? "Hydro" : "River"} · {activeCatchmentForecast.areaKm2.toLocaleString()} km²
                   </span>
                   <button
                     type="button"
@@ -2410,6 +2448,52 @@
                 <div class="basin-card-note">
                   {#if activeCatchmentLive.tempC !== null}Basin avg {activeCatchmentLive.tempC.toFixed(1)}°C{" · "}{/if}Next 72h ~{activeCatchmentLive.vol72Mm3 >= 10 ? Math.round(activeCatchmentLive.vol72Mm3) : activeCatchmentLive.vol72Mm3.toFixed(1)} Mm³ (model rain, not gauged flow).
                 </div>
+                {#if catchmentsData && activeCatchmentForecast.precipMm.length > 0}
+                  {@const cBars = activeCatchmentForecast.precipMm}
+                  {@const cHours = catchmentsData.hours}
+                  {@const cMax = Math.max(5, ...cBars)}
+                  {@const hFirst = cHours[0] ?? 3}
+                  {@const hLast = cHours[cHours.length - 1] ?? 240}
+                  {@const playX = hLast > hFirst ? Math.max(0, Math.min(240, ((hourFloat - hFirst) / (hLast - hFirst)) * 240)) : 0}
+                  <svg
+                    class="basin-mini-spark"
+                    viewBox="0 0 240 32"
+                    preserveAspectRatio="none"
+                    role="slider"
+                    tabindex="0"
+                    aria-label="{activeCatchmentForecast.name} 10-day 3-hourly rainfall — click to jump to time"
+                    aria-valuemin={hFirst}
+                    aria-valuemax={hLast}
+                    aria-valuenow={Math.round(hourFloat)}
+                    onpointerdown={handleBasinMiniChartDown}
+                    onpointermove={handleBasinMiniChartMove}
+                    onpointerup={handleBasinMiniChartUp}
+                    onpointercancel={handleBasinMiniChartUp}
+                  >
+                    {#each cBars as mm, i}
+                      {@const bw = 240 / cBars.length}
+                      {@const bh = Math.max(mm > 0 ? 1.5 : 0.8, (mm / cMax) * 28)}
+                      <rect
+                        x={i * bw + 0.25}
+                        y={31 - bh}
+                        width={Math.max(0.8, bw - 0.5)}
+                        height={bh}
+                        rx="0.5"
+                        fill={catchmentBarColor(mm)}
+                        opacity="0.92"
+                      />
+                    {/each}
+                    <line
+                      x1={playX}
+                      y1="0"
+                      x2={playX}
+                      y2="32"
+                      stroke="#f8fafc"
+                      stroke-width="1.4"
+                      opacity="0.95"
+                    />
+                  </svg>
+                {/if}
               </div>
             {/if}
             <div class="readout-foot">
@@ -2961,24 +3045,6 @@
     font-size: 11px;
     color: #cbd5e1;
     font-variant-numeric: tabular-nums;
-  }
-
-  .st-pin-btn {
-    margin-top: 7px;
-    width: 100%;
-    padding: 5px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(96, 165, 250, 0.45);
-    background: rgba(37, 99, 235, 0.28);
-    color: #dbeafe;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .st-pin-btn:hover {
-    background: #2563eb;
-    color: #ffffff;
   }
 
   .st-hint {
@@ -3929,6 +3995,18 @@
   .basin-card-note {
     font-size: 0.66rem;
     color: #94a3b8;
+  }
+
+  .basin-mini-spark {
+    width: 100%;
+    height: 32px;
+    display: block;
+    margin-top: 2px;
+    background: rgba(2, 6, 23, 0.55);
+    border-radius: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    cursor: pointer;
+    touch-action: none;
   }
 
   @media (max-width: 520px) {
