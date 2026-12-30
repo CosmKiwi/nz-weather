@@ -62,6 +62,7 @@ type Ring = Array<[number, number]>; // [lon, lat]
 interface LargeCatchmentSpec {
   readonly kind: "large";
   readonly id: string;
+  readonly parentId?: string | null;
   readonly name: string;
   readonly region: string;
   readonly group: CatchmentGroup;
@@ -71,6 +72,7 @@ interface LargeCatchmentSpec {
 interface SubCatchmentSpec {
   readonly kind: "rec2-upstream";
   readonly id: string;
+  readonly parentId: string | null;
   readonly name: string;
   readonly region: string;
   readonly group: CatchmentGroup;
@@ -87,30 +89,30 @@ type CatchmentSpec = LargeCatchmentSpec | SubCatchmentSpec;
  * - 16 Key Flood / Civic River Basins across North & South Islands
  */
 const CATCHMENT_SPECS: readonly CatchmentSpec[] = [
-  // --- Core NZ Hydro Storage Basins (Parent + Headwater Lake Sub-Basins) ---
-  { kind: "large", id: "waitaki", name: "Waitaki", region: "Canterbury / Otago", group: "hydro", objectId: 71 },
-  { kind: "rec2-upstream", id: "pukaki", name: "Lake Pukaki", region: "Canterbury", group: "hydro", outletHydroId: 436172, searchBbox: [169.85, -44.22, 170.38, -43.40] },
-  { kind: "rec2-upstream", id: "tekapo", name: "Lake Tekapo", region: "Canterbury", group: "hydro", outletHydroId: 424933, searchBbox: [170.20, -44.06, 170.85, -43.35] },
-  { kind: "rec2-upstream", id: "ohau", name: "Lake Ōhau", region: "Canterbury / Otago", group: "hydro", outletHydroId: 439546, searchBbox: [169.48, -44.32, 170.05, -43.75] },
-  { kind: "rec2-upstream", id: "benmore", name: "Lake Benmore (Upper Waitaki)", region: "Canterbury / Otago", group: "hydro", outletHydroId: 458079, searchBbox: [169.35, -44.72, 170.88, -43.35] },
+  // --- Core NZ Hydro Storage Basins (Parent + Headwater Lake Sub-Basins, with exact 3-level parentId tree) ---
+  { kind: "large", id: "waitaki", parentId: null, name: "Waitaki", region: "Canterbury / Otago", group: "hydro", objectId: 71 },
+  { kind: "rec2-upstream", id: "benmore", parentId: "waitaki", name: "Lake Benmore (Upper Waitaki)", region: "Canterbury / Otago", group: "hydro", outletHydroId: 458079, searchBbox: [169.35, -44.72, 170.88, -43.35] },
+  { kind: "rec2-upstream", id: "pukaki", parentId: "benmore", name: "Lake Pukaki", region: "Canterbury", group: "hydro", outletHydroId: 436172, searchBbox: [169.85, -44.22, 170.38, -43.40] },
+  { kind: "rec2-upstream", id: "tekapo", parentId: "benmore", name: "Lake Tekapo", region: "Canterbury", group: "hydro", outletHydroId: 424933, searchBbox: [170.20, -44.06, 170.85, -43.35] },
+  { kind: "rec2-upstream", id: "ohau", parentId: "benmore", name: "Lake Ōhau", region: "Canterbury / Otago", group: "hydro", outletHydroId: 439546, searchBbox: [169.48, -44.32, 170.05, -43.75] },
 
-  { kind: "large", id: "clutha", name: "Clutha / Mata-Au", region: "Otago", group: "hydro", objectId: 82 },
-  { kind: "rec2-upstream", id: "hawea", name: "Lake Hāwea", region: "Otago", group: "hydro", outletHydroId: 463046, searchBbox: [169.10, -44.64, 169.72, -43.95] },
-  { kind: "rec2-upstream", id: "wanaka", name: "Lake Wānaka", region: "Otago", group: "hydro", outletHydroId: 465228, searchBbox: [168.55, -44.75, 169.42, -43.95] },
-  { kind: "rec2-upstream", id: "wakatipu", name: "Lake Wakatipu", region: "Otago / Southland", group: "hydro", outletHydroId: 492233, searchBbox: [168.02, -45.42, 168.92, -44.40] },
+  { kind: "large", id: "clutha", parentId: null, name: "Clutha / Mata-Au", region: "Otago", group: "hydro", objectId: 82 },
+  { kind: "rec2-upstream", id: "hawea", parentId: "clutha", name: "Lake Hāwea", region: "Otago", group: "hydro", outletHydroId: 463046, searchBbox: [169.10, -44.64, 169.72, -43.95] },
+  { kind: "rec2-upstream", id: "wanaka", parentId: "clutha", name: "Lake Wānaka", region: "Otago", group: "hydro", outletHydroId: 465228, searchBbox: [168.55, -44.75, 169.42, -43.95] },
+  { kind: "rec2-upstream", id: "wakatipu", parentId: "clutha", name: "Lake Wakatipu", region: "Otago / Southland", group: "hydro", outletHydroId: 492233, searchBbox: [168.02, -45.42, 168.92, -44.40] },
 
-  { kind: "large", id: "waiau-southland", name: "Waiau (Southland)", region: "Southland", group: "hydro", objectId: 75 },
-  { kind: "rec2-upstream", id: "te-anau", name: "Lake Te Anau", region: "Southland", group: "hydro", outletHydroId: 526666, searchBbox: [167.25, -45.55, 168.25, -44.68] },
-  { kind: "rec2-upstream", id: "manapouri", name: "Lake Manapōuri", region: "Southland", group: "hydro", outletHydroId: 537358, searchBbox: [167.10, -45.75, 168.25, -44.68] },
+  { kind: "large", id: "waiau-southland", parentId: null, name: "Waiau (Southland)", region: "Southland", group: "hydro", objectId: 75 },
+  { kind: "rec2-upstream", id: "manapouri", parentId: "waiau-southland", name: "Lake Manapōuri", region: "Southland", group: "hydro", outletHydroId: 537358, searchBbox: [167.10, -45.75, 168.25, -44.68] },
+  { kind: "rec2-upstream", id: "te-anau", parentId: "manapouri", name: "Lake Te Anau", region: "Southland", group: "hydro", outletHydroId: 526666, searchBbox: [167.25, -45.55, 168.25, -44.68] },
 
-  { kind: "large", id: "waikato", name: "Waikato", region: "Waikato", group: "hydro", objectId: 9 },
-  { kind: "rec2-upstream", id: "taupo", name: "Lake Taupō", region: "Waikato", group: "hydro", outletHydroId: 133672, searchBbox: [175.35, -39.35, 176.35, -38.55] },
-  { kind: "rec2-upstream", id: "tongariro", name: "Tongariro", region: "Waikato / Manawatū", group: "hydro", outletHydroId: 156342, searchBbox: [175.48, -39.35, 176.08, -38.92] },
+  { kind: "large", id: "waikato", parentId: null, name: "Waikato", region: "Waikato", group: "hydro", objectId: 9 },
+  { kind: "rec2-upstream", id: "taupo", parentId: "waikato", name: "Lake Taupō", region: "Waikato", group: "hydro", outletHydroId: 133672, searchBbox: [175.35, -39.35, 176.35, -38.55] },
+  { kind: "rec2-upstream", id: "tongariro", parentId: "taupo", name: "Tongariro", region: "Waikato / Manawatū", group: "hydro", outletHydroId: 156342, searchBbox: [175.48, -39.35, 176.08, -38.92] },
 
-  { kind: "large", id: "rangitaiki", name: "Rangitāiki (Matahina)", region: "Bay of Plenty", group: "hydro", objectId: 16 },
-  { kind: "rec2-upstream", id: "waikaremoana", name: "Lake Waikaremoana", region: "Hawke's Bay", group: "hydro", outletHydroId: 149450, searchBbox: [176.82, -38.88, 177.26, -38.55] },
-  { kind: "rec2-upstream", id: "coleridge", name: "Lake Coleridge", region: "Canterbury", group: "hydro", outletHydroId: 381655, searchBbox: [171.22, -43.42, 171.65, -43.15] },
-  { kind: "rec2-upstream", id: "cobb", name: "Cobb", region: "Tasman", group: "hydro", outletHydroId: 276819, searchBbox: [172.48, -41.18, 172.76, -40.98] },
+  { kind: "large", id: "rangitaiki", parentId: null, name: "Rangitāiki (Matahina)", region: "Bay of Plenty", group: "hydro", objectId: 16 },
+  { kind: "rec2-upstream", id: "waikaremoana", parentId: "wairoa-hb", name: "Lake Waikaremoana", region: "Hawke's Bay", group: "hydro", outletHydroId: 149450, searchBbox: [176.82, -38.88, 177.26, -38.55] },
+  { kind: "rec2-upstream", id: "coleridge", parentId: "rakaia", name: "Lake Coleridge", region: "Canterbury", group: "hydro", outletHydroId: 381655, searchBbox: [171.22, -43.42, 171.65, -43.15] },
+  { kind: "rec2-upstream", id: "cobb", parentId: null, name: "Cobb", region: "Tasman", group: "hydro", outletHydroId: 276819, searchBbox: [172.48, -41.18, 172.76, -40.98] },
 
   // --- Key Flood / Civic River Basins (all 47 major sea-draining rivers >= 1,000 km2 + Hutt) ---
   { kind: "large", id: "wairoa-northland", name: "Northern Wairoa", region: "Northland", group: "river", objectId: 5 },
@@ -876,8 +878,10 @@ async function main() {
       }
     }
 
+    const spec = CATCHMENT_SPECS[idx]!;
     return {
       id: c.id,
+      parentId: spec.parentId ?? null,
       name: c.name,
       region: c.region,
       group: c.group,
@@ -914,8 +918,10 @@ async function main() {
     const flatRings = sharedFlatRings[idx]!;
     for (const flat of flatRings) totalVertices += flat.length / 2;
     const meta = weightEntries[idx]!;
+    const spec = CATCHMENT_SPECS[idx]!;
     return {
       id: c.id,
+      parentId: spec.parentId ?? null,
       name: c.name,
       region: c.region,
       group: c.group,
@@ -937,6 +943,7 @@ async function main() {
  */
 export interface CatchmentOutline {
   readonly id: string;
+  readonly parentId: string | null;
   readonly name: string;
   readonly region: string;
   readonly group: "hydro" | "river";

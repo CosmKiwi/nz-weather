@@ -95,6 +95,7 @@ export function getSchemeForCatchment(c: CatchmentForecast): { id: string; name:
 
 export interface CatchmentTableRow {
   readonly id: string;
+  readonly parentId: string | null;
   readonly rowKind: "catchment" | "scheme";
   readonly name: string;
   readonly region: string;
@@ -104,11 +105,13 @@ export interface CatchmentTableRow {
   readonly isNested: boolean;
   readonly centroidLat: number;
   readonly areaKm2: number;
+  readonly exclusiveAreaKm2: number;
   readonly h24: number;
   readonly h72: number;
   readonly h120: number;
   readonly h240: number;
   readonly vol72Mm3: number;
+  readonly exclusiveVol72Mm3: number;
   readonly peak3hMm: number;
   readonly peak3hHour: number;
   readonly peakRateM3s: number;
@@ -119,24 +122,31 @@ export interface CatchmentTableRow {
 
 export function toCatchmentRow(c: CatchmentForecast): CatchmentTableRow {
   const scheme = getSchemeForCatchment(c);
-  const vol72Mm3 = Math.round(c.totalsMm.h72 * c.areaKm2 * 0.001 * 10) / 10;
+  const vol72Mm3 =
+    c.volumesMm3?.h72 ?? Math.round(c.totalsMm.h72 * c.areaKm2 * 0.001 * 10) / 10;
+  const exclusiveVol72Mm3 = c.exclusiveVolumesMm3?.h72 ?? vol72Mm3;
+  const exclusiveAreaKm2 = c.exclusiveAreaKm2 ?? c.areaKm2;
+  const parentId = c.parentId ?? null;
   const peakRateM3s = Math.round(((c.peak3hMm * c.areaKm2 * 1000) / 10_800) * 10) / 10;
   return {
     id: c.id,
+    parentId,
     rowKind: "catchment",
     name: c.name,
     region: c.region,
     group: c.group,
     schemeId: scheme.id,
     schemeName: scheme.name,
-    isNested: NESTED_SUB_BASIN_IDS.has(c.id),
+    isNested: parentId !== null || NESTED_SUB_BASIN_IDS.has(c.id),
     centroidLat: c.centroid[0],
     areaKm2: c.areaKm2,
+    exclusiveAreaKm2,
     h24: c.totalsMm.h24,
     h72: c.totalsMm.h72,
     h120: c.totalsMm.h120,
     h240: c.totalsMm.h240,
     vol72Mm3,
+    exclusiveVol72Mm3,
     peak3hMm: c.peak3hMm,
     peak3hHour: c.peak3hHour,
     peakRateM3s,
@@ -168,14 +178,21 @@ export function buildCatchmentTableRows(
   const parentRows: CatchmentTableRow[] = [];
   for (const [schemeId, bucket] of byScheme) {
     // Use non-overlapping members for area & rain-volume aggregation
+    const hasExclusive = bucket.rows.every((r) => r.catchment?.exclusiveVolumesMm3 !== undefined);
     const nonOverlapping = bucket.rows.filter((r) => !r.isNested);
     const aggSource = nonOverlapping.length > 0 ? nonOverlapping : bucket.rows;
-    const totalArea = aggSource.reduce((s, r) => s + r.areaKm2, 0);
-    const totalVol72 = Math.round(aggSource.reduce((s, r) => s + r.vol72Mm3, 0) * 10) / 10;
-    const wAvg = (pick: (r: CatchmentTableRow) => number) =>
-      totalArea > 0
-        ? Math.round((aggSource.reduce((s, r) => s + pick(r) * r.areaKm2, 0) / totalArea) * 10) / 10
+    const totalArea = hasExclusive
+      ? bucket.rows.reduce((s, r) => s + r.exclusiveAreaKm2, 0)
+      : aggSource.reduce((s, r) => s + r.areaKm2, 0);
+    const totalVol72 = hasExclusive
+      ? Math.round(bucket.rows.reduce((s, r) => s + r.exclusiveVol72Mm3, 0) * 10) / 10
+      : Math.round(aggSource.reduce((s, r) => s + r.vol72Mm3, 0) * 10) / 10;
+    const wAvg = (pick: (r: CatchmentTableRow) => number) => {
+      const denom = aggSource.reduce((s, r) => s + r.areaKm2, 0);
+      return denom > 0
+        ? Math.round((aggSource.reduce((s, r) => s + pick(r) * r.areaKm2, 0) / denom) * 10) / 10
         : 0;
+    };
 
     let maxPeakRow = bucket.rows[0]!;
     let maxRateRow = bucket.rows[0]!;
@@ -194,6 +211,7 @@ export function buildCatchmentTableRows(
 
     parentRows.push({
       id: schemeId,
+      parentId: null,
       rowKind: "scheme",
       name: bucket.name,
       region: `${bucket.rows.length} ${bucket.rows.length === 1 ? "basin" : "basins"}`,
@@ -203,11 +221,13 @@ export function buildCatchmentTableRows(
       isNested: false,
       centroidLat: wAvg((r) => r.centroidLat),
       areaKm2: totalArea,
+      exclusiveAreaKm2: totalArea,
       h24: wAvg((r) => r.h24),
       h72: wAvg((r) => r.h72),
       h120: wAvg((r) => r.h120),
       h240: wAvg((r) => r.h240),
       vol72Mm3: totalVol72,
+      exclusiveVol72Mm3: totalVol72,
       peak3hMm: maxPeakRow.peak3hMm,
       peak3hHour: maxPeakRow.peak3hHour,
       peakRateM3s: maxRateRow.peakRateM3s,
@@ -289,11 +309,19 @@ export function computeCatchmentKpis(
       tempCount += 1;
     }
 
-    // Sum only non-overlapping parent basins so Waitaki/Clutha/Waiau/Waikato sub-lakes aren't double-counted
-    const isTopLevel = c.group === "river" || TOP_LEVEL_HYDRO_IDS.has(c.id);
-    if (isTopLevel) {
-      nonOverlapVol72 += c.totalsMm.h72 * c.areaKm2 * 0.001;
-      nonOverlapCount += 1;
+    // Prefer additive exclusiveVolumesMm3 when emitted by packer v0.3.2+ (100% additive across 3-level trees)
+    if (c.exclusiveVolumesMm3 !== undefined) {
+      nonOverlapVol72 += c.exclusiveVolumesMm3.h72;
+      if (c.parentId === null || c.parentId === undefined) {
+        nonOverlapCount += 1;
+      }
+    } else {
+      // Fallback for pre-v0.3.2 payloads without exclusiveVolumesMm3
+      const isTopLevel = c.group === "river" || TOP_LEVEL_HYDRO_IDS.has(c.id);
+      if (isTopLevel) {
+        nonOverlapVol72 += c.totalsMm.h72 * c.areaKm2 * 0.001;
+        nonOverlapCount += 1;
+      }
     }
   }
 

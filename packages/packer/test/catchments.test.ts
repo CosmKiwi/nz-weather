@@ -97,5 +97,37 @@ describe("NZ Catchment Weights & CWX1 Grid Alignment", () => {
       expect(c.precipMm.length).toBe(80);
       expect(c.tmp2mC.length).toBe(80);
     }
+
+    // Verify 3-level watershed parentId tree & exact additive conservation of exclusive area + volume
+    const byId = new Map(payload.catchments.map((c) => [c.id, c]));
+    expect(byId.get("waitaki")!.parentId).toBeNull();
+    expect(byId.get("benmore")!.parentId).toBe("waitaki");
+    expect(byId.get("pukaki")!.parentId).toBe("benmore");
+    expect(byId.get("tekapo")!.parentId).toBe("benmore");
+    expect(byId.get("ohau")!.parentId).toBe("benmore");
+    expect(byId.get("manapouri")!.parentId).toBe("waiau-southland");
+    expect(byId.get("te-anau")!.parentId).toBe("manapouri");
+    expect(byId.get("taupo")!.parentId).toBe("waikato");
+    expect(byId.get("tongariro")!.parentId).toBe("taupo");
+    expect(byId.get("waikaremoana")!.parentId).toBe("wairoa-hb");
+    expect(byId.get("coleridge")!.parentId).toBe("rakaia");
+
+    const topLevelArea = payload.catchments
+      .filter((c) => c.parentId === null)
+      .reduce((s, c) => s + c.areaKm2, 0);
+    const sumExclusiveArea = payload.catchments.reduce(
+      (s, c) => s + (c.exclusiveAreaKm2 ?? 0),
+      0,
+    );
+    expect(sumExclusiveArea).toBe(topLevelArea);
+
+    const topLevelVol72 = payload.catchments
+      .filter((c) => c.parentId === null)
+      .reduce((s, c) => s + (c.volumesMm3?.h72 ?? 0), 0);
+    const sumExclusiveVol72 = payload.catchments.reduce(
+      (s, c) => s + (c.exclusiveVolumesMm3?.h72 ?? 0),
+      0,
+    );
+    expect(Math.abs(sumExclusiveVol72 - topLevelVol72)).toBeLessThan(1.0);
   });
 });

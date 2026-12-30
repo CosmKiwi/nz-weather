@@ -105,15 +105,32 @@ export interface CatchmentTotalsMm {
   readonly h240: number;
 }
 
+/** Catchment rainwater volume in million cubic metres (Mm³ = mm × km² × 0.001). */
+export interface CatchmentVolumesMm3 {
+  readonly h24: number;
+  readonly h72: number;
+  readonly h120: number;
+  readonly h240: number;
+}
+
 export interface CatchmentForecast {
   readonly id: string;
+  /** Parent catchment ID for nested sub-basins (e.g. `pukaki -> benmore -> waitaki`), or `null` for top-level basins. */
+  readonly parentId?: string | null;
   readonly name: string;
   readonly region: string;
   readonly group: CatchmentGroup;
+  /** Inclusive total upstream contributing catchment area (km²). */
   readonly areaKm2: number;
+  /** Exclusive / incremental residual area (km²) excluding direct nested child catchments (`areaKm2 - Σ child.areaKm2`). */
+  readonly exclusiveAreaKm2?: number;
   readonly centroid: readonly [number, number]; // [lat, lon]
   readonly cellCount: number;
   readonly totalsMm: CatchmentTotalsMm;
+  /** Inclusive rainwater volume (Mm³) over the full upstream basin. */
+  readonly volumesMm3?: CatchmentVolumesMm3;
+  /** Exclusive / incremental rainwater volume (Mm³) additive across the entire watershed tree without double-counting. */
+  readonly exclusiveVolumesMm3?: CatchmentVolumesMm3;
   readonly peak3hMm: number;
   readonly peak3hHour: number;
   readonly meanTemp24hC: number | null;

@@ -15,6 +15,7 @@
   "catchments": [
     {
       "id": "waitaki",
+      "parentId": null,
       "name": "Waitaki",
       "region": "Canterbury / Otago",
       "group": "hydro",
@@ -189,160 +190,8 @@
       ]
     },
     {
-      "id": "pukaki",
-      "name": "Lake Pukaki",
-      "region": "Canterbury",
-      "group": "hydro",
-      "areaKm2": 1363,
-      "centroid": [
-        -43.8091,
-        170.1873
-      ],
-      "bbox": [
-        169.977,
-        -44.229,
-        170.424,
-        -43.481
-      ],
-      "weights": [
-        [
-          5071,
-          0.0028997209388725107
-        ],
-        [
-          5072,
-          0.04340737500408304
-        ],
-        [
-          5232,
-          0.10833498158899689
-        ],
-        [
-          5233,
-          0.207532614829029
-        ],
-        [
-          5393,
-          0.1398049703610928
-        ],
-        [
-          5394,
-          0.3035135098123249
-        ],
-        [
-          5554,
-          0.006619362747444056
-        ],
-        [
-          5555,
-          0.16159417875736434
-        ],
-        [
-          5556,
-          0.026293285960792466
-        ]
-      ]
-    },
-    {
-      "id": "tekapo",
-      "name": "Lake Tekapo",
-      "region": "Canterbury",
-      "group": "hydro",
-      "areaKm2": 1456,
-      "centroid": [
-        -43.7162,
-        170.5275
-      ],
-      "bbox": [
-        170.313,
-        -44.04,
-        170.741,
-        -43.41
-      ],
-      "weights": [
-        [
-          5233,
-          0.000789253870354506
-        ],
-        [
-          5234,
-          0.15216418416827815
-        ],
-        [
-          5235,
-          0.008776381739473762
-        ],
-        [
-          5394,
-          0.04247193365589353
-        ],
-        [
-          5395,
-          0.3835797403290299
-        ],
-        [
-          5396,
-          0.1163685778724534
-        ],
-        [
-          5555,
-          0.0011729609841123804
-        ],
-        [
-          5556,
-          0.24066689869949137
-        ],
-        [
-          5557,
-          0.05401006868091307
-        ]
-      ]
-    },
-    {
-      "id": "ohau",
-      "name": "Lake Ōhau",
-      "region": "Canterbury / Otago",
-      "group": "hydro",
-      "areaKm2": 1085,
-      "centroid": [
-        -44.0359,
-        169.8644
-      ],
-      "bbox": [
-        169.678,
-        -44.287,
-        170.064,
-        -43.76
-      ],
-      "weights": [
-        [
-          5070,
-          0.20501703177454078
-        ],
-        [
-          5071,
-          0.0744416102800314
-        ],
-        [
-          5231,
-          0.31847812693816224
-        ],
-        [
-          5232,
-          0.2777854952556308
-        ],
-        [
-          5392,
-          0.011453727980663702
-        ],
-        [
-          5393,
-          0.11282400777097093
-        ]
-      ]
-    },
-    {
       "id": "benmore",
+      "parentId": "waitaki",
       "name": "Lake Benmore (Upper Waitaki)",
       "region": "Canterbury / Otago",
       "group": "hydro",
@@ -477,7 +326,164 @@
       ]
     },
     {
+      "id": "pukaki",
+      "parentId": "benmore",
+      "name": "Lake Pukaki",
+      "region": "Canterbury",
+      "group": "hydro",
+      "areaKm2": 1363,
+      "centroid": [
+        -43.8091,
+        170.1873
+      ],
+      "bbox": [
+        169.977,
+        -44.229,
+        170.424,
+        -43.481
+      ],
+      "weights": [
+        [
+          5071,
+          0.0028997209388725107
+        ],
+        [
+          5072,
+          0.04340737500408304
+        ],
+        [
+          5232,
+          0.10833498158899689
+        ],
+        [
+          5233,
+          0.207532614829029
+        ],
+        [
+          5393,
+          0.1398049703610928
+        ],
+        [
+          5394,
+          0.3035135098123249
+        ],
+        [
+          5554,
+          0.006619362747444056
+        ],
+        [
+          5555,
+          0.16159417875736434
+        ],
+        [
+          5556,
+          0.026293285960792466
+        ]
+      ]
+    },
+    {
+      "id": "tekapo",
+      "parentId": "benmore",
+      "name": "Lake Tekapo",
+      "region": "Canterbury",
+      "group": "hydro",
+      "areaKm2": 1456,
+      "centroid": [
+        -43.7162,
+        170.5275
+      ],
+      "bbox": [
+        170.313,
+        -44.04,
+        170.741,
+        -43.41
+      ],
+      "weights": [
+        [
+          5233,
+          0.000789253870354506
+        ],
+        [
+          5234,
+          0.15216418416827815
+        ],
+        [
+          5235,
+          0.008776381739473762
+        ],
+        [
+          5394,
+          0.04247193365589353
+        ],
+        [
+          5395,
+          0.3835797403290299
+        ],
+        [
+          5396,
+          0.1163685778724534
+        ],
+        [
+          5555,
+          0.0011729609841123804
+        ],
+        [
+          5556,
+          0.24066689869949137
+        ],
+        [
+          5557,
+          0.05401006868091307
+        ]
+      ]
+    },
+    {
+      "id": "ohau",
+      "parentId": "benmore",
+      "name": "Lake Ōhau",
+      "region": "Canterbury / Otago",
+      "group": "hydro",
+      "areaKm2": 1085,
+      "centroid": [
+        -44.0359,
+        169.8644
+      ],
+      "bbox": [
+        169.678,
+        -44.287,
+        170.064,
+        -43.76
+      ],
+      "weights": [
+        [
+          5070,
+          0.20501703177454078
+        ],
+        [
+          5071,
+          0.0744416102800314
+        ],
+        [
+          5231,
+          0.31847812693816224
+        ],
+        [
+          5232,
+          0.2777854952556308
+        ],
+        [
+          5392,
+          0.011453727980663702
+        ],
+        [
+          5393,
+          0.11282400777097093
+        ]
+      ]
+    },
+    {
       "id": "clutha",
+      "parentId": null,
       "name": "Clutha / Mata-Au",
       "region": "Otago",
       "group": "hydro",
@@ -741,6 +747,7 @@
     },
     {
       "id": "hawea",
+      "parentId": "clutha",
       "name": "Lake Hāwea",
       "region": "Otago",
       "group": "hydro",
@@ -792,6 +799,7 @@
     },
     {
       "id": "wanaka",
+      "parentId": "clutha",
       "name": "Lake Wānaka",
       "region": "Otago",
       "group": "hydro",
@@ -867,6 +875,7 @@
     },
     {
       "id": "wakatipu",
+      "parentId": "clutha",
       "name": "Lake Wakatipu",
       "region": "Otago / Southland",
       "group": "hydro",
@@ -938,6 +947,7 @@
     },
     {
       "id": "waiau-southland",
+      "parentId": null,
       "name": "Waiau (Southland)",
       "region": "Southland",
       "group": "hydro",
@@ -1068,78 +1078,8 @@
       ]
     },
     {
-      "id": "te-anau",
-      "name": "Lake Te Anau",
-      "region": "Southland",
-      "group": "hydro",
-      "areaKm2": 3112,
-      "centroid": [
-        -45.1227,
-        167.7662
-      ],
-      "bbox": [
-        167.32,
-        -45.468,
-        168.161,
-        -44.77
-      ],
-      "weights": [
-        [
-          4256,
-          0.00422240177404995
-        ],
-        [
-          4257,
-          0.03926073017507653
-        ],
-        [
-          4416,
-          0.014169032224234053
-        ],
-        [
-          4417,
-          0.16600469036613763
-        ],
-        [
-          4418,
-          0.17577018489689086
-        ],
-        [
-          4419,
-          0.11267272075823072
-        ],
-        [
-          4578,
-          0.07318997678025937
-        ],
-        [
-          4579,
-          0.17023997751801587
-        ],
-        [
-          4580,
-          0.16584728022425538
-        ],
-        [
-          4581,
-          0.005018576876944298
-        ],
-        [
-          4740,
-          0.03330300823961567
-        ],
-        [
-          4741,
-          0.040193126000175626
-        ],
-        [
-          4742,
-          0.00010829416611379396
-        ]
-      ]
-    },
-    {
       "id": "manapouri",
+      "parentId": "waiau-southland",
       "name": "Lake Manapōuri",
       "region": "Southland",
       "group": "hydro",
@@ -1226,7 +1166,80 @@
       ]
     },
     {
+      "id": "te-anau",
+      "parentId": "manapouri",
+      "name": "Lake Te Anau",
+      "region": "Southland",
+      "group": "hydro",
+      "areaKm2": 3112,
+      "centroid": [
+        -45.1227,
+        167.7662
+      ],
+      "bbox": [
+        167.32,
+        -45.468,
+        168.161,
+        -44.77
+      ],
+      "weights": [
+        [
+          4256,
+          0.00422240177404995
+        ],
+        [
+          4257,
+          0.03926073017507653
+        ],
+        [
+          4416,
+          0.014169032224234053
+        ],
+        [
+          4417,
+          0.16600469036613763
+        ],
+        [
+          4418,
+          0.17577018489689086
+        ],
+        [
+          4419,
+          0.11267272075823072
+        ],
+        [
+          4578,
+          0.07318997678025937
+        ],
+        [
+          4579,
+          0.17023997751801587
+        ],
+        [
+          4580,
+          0.16584728022425538
+        ],
+        [
+          4581,
+          0.005018576876944298
+        ],
+        [
+          4740,
+          0.03330300823961567
+        ],
+        [
+          4741,
+          0.040193126000175626
+        ],
+        [
+          4742,
+          0.00010829416611379396
+        ]
+      ]
+    },
+    {
       "id": "waikato",
+      "parentId": null,
       "name": "Waikato",
       "region": "Waikato",
       "group": "hydro",
@@ -1418,6 +1431,7 @@
     },
     {
       "id": "taupo",
+      "parentId": "waikato",
       "name": "Lake Taupō",
       "region": "Waikato",
       "group": "hydro",
@@ -1493,6 +1507,7 @@
     },
     {
       "id": "tongariro",
+      "parentId": "taupo",
       "name": "Tongariro",
       "region": "Waikato / Manawatū",
       "group": "hydro",
@@ -1536,6 +1551,7 @@
     },
     {
       "id": "rangitaiki",
+      "parentId": null,
       "name": "Rangitāiki (Matahina)",
       "region": "Bay of Plenty",
       "group": "hydro",
@@ -1607,6 +1623,7 @@
     },
     {
       "id": "waikaremoana",
+      "parentId": "wairoa-hb",
       "name": "Lake Waikaremoana",
       "region": "Hawke's Bay",
       "group": "hydro",
@@ -1638,6 +1655,7 @@
     },
     {
       "id": "coleridge",
+      "parentId": "rakaia",
       "name": "Lake Coleridge",
       "region": "Canterbury",
       "group": "hydro",
@@ -1665,6 +1683,7 @@
     },
     {
       "id": "cobb",
+      "parentId": null,
       "name": "Cobb",
       "region": "Tasman",
       "group": "hydro",
@@ -1700,6 +1719,7 @@
     },
     {
       "id": "wairoa-northland",
+      "parentId": null,
       "name": "Northern Wairoa",
       "region": "Northland",
       "group": "river",
@@ -1771,6 +1791,7 @@
     },
     {
       "id": "piako",
+      "parentId": null,
       "name": "Piako",
       "region": "Waikato / Hauraki",
       "group": "river",
@@ -1818,6 +1839,7 @@
     },
     {
       "id": "waihou",
+      "parentId": null,
       "name": "Waihou",
       "region": "Waikato / Hauraki",
       "group": "river",
@@ -1885,6 +1907,7 @@
     },
     {
       "id": "kaituna",
+      "parentId": null,
       "name": "Kaituna",
       "region": "Bay of Plenty",
       "group": "river",
@@ -1932,6 +1955,7 @@
     },
     {
       "id": "whakatane",
+      "parentId": null,
       "name": "Whakatāne",
       "region": "Bay of Plenty",
       "group": "river",
@@ -1991,6 +2015,7 @@
     },
     {
       "id": "waioeka",
+      "parentId": null,
       "name": "Waioeka",
       "region": "Bay of Plenty",
       "group": "river",
@@ -2034,6 +2059,7 @@
     },
     {
       "id": "motu",
+      "parentId": null,
       "name": "Motu",
       "region": "Bay of Plenty / Gisborne",
       "group": "river",
@@ -2085,6 +2111,7 @@
     },
     {
       "id": "waiapu",
+      "parentId": null,
       "name": "Waiapu",
       "region": "Gisborne / East Cape",
       "group": "river",
@@ -2144,6 +2171,7 @@
     },
     {
       "id": "waipaoa",
+      "parentId": null,
       "name": "Waipaoa (Gisborne)",
       "region": "Gisborne",
       "group": "river",
@@ -2195,6 +2223,7 @@
     },
     {
       "id": "wairoa-hb",
+      "parentId": null,
       "name": "Wairoa (Hawke's Bay)",
       "region": "Hawke's Bay",
       "group": "river",
@@ -2270,6 +2299,7 @@
     },
     {
       "id": "mohaka",
+      "parentId": null,
       "name": "Mohaka",
       "region": "Hawke's Bay",
       "group": "river",
@@ -2337,6 +2367,7 @@
     },
     {
       "id": "ngaruroro",
+      "parentId": null,
       "name": "Ngaruroro",
       "region": "Hawke's Bay",
       "group": "river",
@@ -2416,6 +2447,7 @@
     },
     {
       "id": "tukituki",
+      "parentId": null,
       "name": "Tukituki",
       "region": "Hawke's Bay",
       "group": "river",
@@ -2487,6 +2519,7 @@
     },
     {
       "id": "mokau",
+      "parentId": null,
       "name": "Mōkau",
       "region": "Taranaki / Waikato",
       "group": "river",
@@ -2542,6 +2575,7 @@
     },
     {
       "id": "waitara",
+      "parentId": null,
       "name": "Waitara",
       "region": "Taranaki",
       "group": "river",
@@ -2589,6 +2623,7 @@
     },
     {
       "id": "patea",
+      "parentId": null,
       "name": "Pātea",
       "region": "Taranaki",
       "group": "river",
@@ -2636,6 +2671,7 @@
     },
     {
       "id": "waitotara",
+      "parentId": null,
       "name": "Waitōtara",
       "region": "Taranaki / Whanganui",
       "group": "river",
@@ -2679,6 +2715,7 @@
     },
     {
       "id": "whanganui",
+      "parentId": null,
       "name": "Whanganui",
       "region": "Manawatū-Whanganui",
       "group": "river",
@@ -2798,6 +2835,7 @@
     },
     {
       "id": "whangaehu",
+      "parentId": null,
       "name": "Whangaehu",
       "region": "Manawatū-Whanganui",
       "group": "river",
@@ -2861,6 +2899,7 @@
     },
     {
       "id": "rangitikei",
+      "parentId": null,
       "name": "Rangitīkei",
       "region": "Manawatū-Whanganui",
       "group": "river",
@@ -2944,6 +2983,7 @@
     },
     {
       "id": "manawatu",
+      "parentId": null,
       "name": "Manawatū",
       "region": "Manawatū-Whanganui",
       "group": "river",
@@ -3051,6 +3091,7 @@
     },
     {
       "id": "ruamahanga",
+      "parentId": null,
       "name": "Ruamāhanga",
       "region": "Wellington / Wairarapa",
       "group": "river",
@@ -3130,6 +3171,7 @@
     },
     {
       "id": "hutt",
+      "parentId": null,
       "name": "Hutt",
       "region": "Wellington",
       "group": "river",
@@ -3169,6 +3211,7 @@
     },
     {
       "id": "motueka",
+      "parentId": null,
       "name": "Motueka",
       "region": "Tasman",
       "group": "river",
@@ -3228,6 +3271,7 @@
     },
     {
       "id": "karamea",
+      "parentId": null,
       "name": "Karamea",
       "region": "West Coast / Buller",
       "group": "river",
@@ -3279,6 +3323,7 @@
     },
     {
       "id": "wairau",
+      "parentId": null,
       "name": "Wairau",
       "region": "Marlborough",
       "group": "river",
@@ -3374,6 +3419,7 @@
     },
     {
       "id": "awatere",
+      "parentId": null,
       "name": "Awatere",
       "region": "Marlborough",
       "group": "river",
@@ -3437,6 +3483,7 @@
     },
     {
       "id": "clarence",
+      "parentId": null,
       "name": "Clarence / Waiau Toa",
       "region": "Marlborough / Canterbury",
       "group": "river",
@@ -3516,6 +3563,7 @@
     },
     {
       "id": "buller",
+      "parentId": null,
       "name": "Buller / Kawatiri",
       "region": "West Coast / Tasman",
       "group": "river",
@@ -3627,6 +3675,7 @@
     },
     {
       "id": "grey",
+      "parentId": null,
       "name": "Grey / Māwheranui",
       "region": "West Coast",
       "group": "river",
@@ -3710,6 +3759,7 @@
     },
     {
       "id": "taramakau",
+      "parentId": null,
       "name": "Taramakau",
       "region": "West Coast",
       "group": "river",
@@ -3761,6 +3811,7 @@
     },
     {
       "id": "hokitika",
+      "parentId": null,
       "name": "Hokitika",
       "region": "West Coast",
       "group": "river",
@@ -3800,6 +3851,7 @@
     },
     {
       "id": "haast",
+      "parentId": null,
       "name": "Haast",
       "region": "West Coast",
       "group": "river",
@@ -3855,6 +3907,7 @@
     },
     {
       "id": "hollyford",
+      "parentId": null,
       "name": "Hollyford / Whakatipu Kā Tuka",
       "region": "Fiordland / Southland",
       "group": "river",
@@ -3906,6 +3959,7 @@
     },
     {
       "id": "waiau-uwha",
+      "parentId": null,
       "name": "Waiau Uwha",
       "region": "Canterbury",
       "group": "river",
@@ -3989,6 +4043,7 @@
     },
     {
       "id": "hurunui",
+      "parentId": null,
       "name": "Hurunui",
       "region": "Canterbury",
       "group": "river",
@@ -4068,6 +4123,7 @@
     },
     {
       "id": "ashley",
+      "parentId": null,
       "name": "Ashley / Rakahuri",
       "region": "Canterbury",
       "group": "river",
@@ -4115,6 +4171,7 @@
     },
     {
       "id": "waimakariri",
+      "parentId": null,
       "name": "Waimakariri",
       "region": "Canterbury",
       "group": "river",
@@ -4206,6 +4263,7 @@
     },
     {
       "id": "selwyn",
+      "parentId": null,
       "name": "Selwyn / Waikirikiri",
       "region": "Canterbury",
       "group": "river",
@@ -4269,6 +4327,7 @@
     },
     {
       "id": "rakaia",
+      "parentId": null,
       "name": "Rakaia",
       "region": "Canterbury",
       "group": "river",
@@ -4360,6 +4419,7 @@
     },
     {
       "id": "ashburton",
+      "parentId": null,
       "name": "Ashburton / Hakatere",
       "region": "Canterbury",
       "group": "river",
@@ -4423,6 +4483,7 @@
     },
     {
       "id": "rangitata",
+      "parentId": null,
       "name": "Rangitata",
       "region": "Canterbury",
       "group": "river",
@@ -4486,6 +4547,7 @@
     },
     {
       "id": "opihi",
+      "parentId": null,
       "name": "Opihi",
       "region": "Canterbury",
       "group": "river",
@@ -4553,6 +4615,7 @@
     },
     {
       "id": "taieri",
+      "parentId": null,
       "name": "Taieri",
       "region": "Otago",
       "group": "river",
@@ -4652,6 +4715,7 @@
     },
     {
       "id": "mataura",
+      "parentId": null,
       "name": "Mataura",
       "region": "Southland / Otago",
       "group": "river",
@@ -4763,6 +4827,7 @@
     },
     {
       "id": "oreti",
+      "parentId": null,
       "name": "Ōreti",
       "region": "Southland",
       "group": "river",
@@ -4842,6 +4907,7 @@
     },
     {
       "id": "aparima",
+      "parentId": null,
       "name": "Aparima",
       "region": "Southland",
       "group": "river",

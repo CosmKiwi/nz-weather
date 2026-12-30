@@ -84,7 +84,7 @@ curl "https://<your-worker>/api/point?lat=-41.2865&lon=174.7762&hour=6"
 
 ## 3. NZ Catchment Forecast REST API (`GET /api/catchments`)
 
-Serves pre-computed `cos(lat)`-weighted 0.25° GFS rainfall and 2-m temperature estimates across 66 major New Zealand hydro storage basins (Waitaki, Lake Pukaki, Lake Tekapo, Lake Ōhau, Lake Benmore, Clutha / Mata-Au, Lake Hāwea, Lake Wānaka, Lake Wakatipu, Lake Manapōuri, Lake Te Anau, Lake Taupō, etc.) and flood/civic river catchments (NIWA REC2 V5, CC BY 4.0).
+Serves pre-computed `cos(lat)`-weighted 0.25° GFS rainfall and 2-m temperature estimates across 66 major New Zealand hydro storage basins (Waitaki, Lake Pukaki, Lake Tekapo, Lake Ōhau, Lake Benmore, Clutha / Mata-Au, Lake Hāwea, Lake Wānaka, Lake Wakatipu, Lake Manapōuri, Lake Te Anau, Lake Taupō, etc.) and flood/civic river catchments (NIWA REC2 V5, CC BY 4.0). Each catchment includes `parentId` (for 3-level watershed nesting such as `pukaki -> benmore -> waitaki`), `areaKm2` + `exclusiveAreaKm2`, and both inclusive (`volumesMm3`) and additive exclusive/incremental (`exclusiveVolumesMm3`) rainwater volumes (`Mm³`).
 
 **Query Parameters:**
 - `group` *(optional, default `all`)*: `all`, `hydro`, or `river`.

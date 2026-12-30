@@ -67,7 +67,6 @@
     WorkerTelemetry,
   } from "./worker/protocol.ts";
 
-  declare const __APP_VERSION__: string;
   const APP_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
 
   let manifest = $state<WeatherManifest | null>(null);
@@ -323,8 +322,7 @@
   let lastProjection: MapProjection | null = null;
   let renderedStations: RenderedStation[] = [];
   let hoveredStation = $state<RenderedStation | null>(null);
-  let lockedStation = $state<RenderedStation | null>(null);
-  let activeStation = $derived(lockedStation ?? hoveredStation);
+  let activeStation = $derived(hoveredStation);
   let viewport = $state<ViewportState | null>(null);
   let isPanning = $state<boolean>(false);
 
@@ -701,10 +699,6 @@
     drawMs = res.drawMs;
     lastProjection = res.projection;
     renderedStations = res.stations;
-    if (lockedStation) {
-      const updated = renderedStations.find((s) => s.placeIdx === lockedStation!.placeIdx) ?? null;
-      lockedStation = updated;
-    }
     if (hoveredStation) {
       const updated = renderedStations.find((s) => s.placeIdx === hoveredStation!.placeIdx) ?? null;
       hoveredStation = updated;
@@ -734,7 +728,6 @@
         ? (findCatchmentAtLonLat(p.lon, p.lat)?.id ?? null)
         : null;
     pin = { lon: p.lon, lat: p.lat, label: p.name };
-    lockedStation = null;
     hoveredStation = null;
     requestCompute();
     requestTimelineSample();
@@ -881,7 +874,7 @@
 
     // Desktop hover hit-test over station dots when not dragging/panning
     if (!activePointers.has(event.pointerId)) {
-      if (event.pointerType === "mouse" && showPlaces && !lockedStation && renderedStations.length > 0) {
+      if (event.pointerType === "mouse" && showPlaces && renderedStations.length > 0) {
         const hit = findStationAt(x, y, 14);
         if ((hit?.placeIdx ?? null) !== (hoveredStation?.placeIdx ?? null)) {
           hoveredStation = hit;
@@ -897,7 +890,6 @@
     if (activePointers.size === 2) {
       const vp = ensureViewport();
       if (!vp || pinchStartDist < 1) return;
-      lockedStation = null;
       hoveredStation = null;
       const pts = [...activePointers.values()];
       const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
@@ -918,7 +910,6 @@
       if (totalDist > 5) {
         dragMoved = true;
         isPanning = true;
-        lockedStation = null;
         hoveredStation = null;
       }
       if (dragMoved) {
@@ -973,7 +964,6 @@
   function handleWheel(event: WheelEvent) {
     if (!canvasEl || !manifest) return;
     event.preventDefault();
-    lockedStation = null;
     hoveredStation = null;
     const vp = ensureViewport();
     if (!vp) return;
@@ -1196,7 +1186,6 @@
     placeSamples = null;
     renderedStations = [];
     hoveredStation = null;
-    lockedStation = null;
     try {
       const m = await fetchRegionManifest(nextRegion, signal);
       if (signal.aborted || sessionId !== activeSessionId) return;
@@ -1303,7 +1292,7 @@
                   addr.townCity ||
                   ("locality" in addr ? addr.locality : undefined) ||
                   (addr.fullAddress ? addr.fullAddress.split(",")[0] : undefined);
-                if (picked) {
+                if (typeof picked === "string" && picked.length > 0) {
                   label = picked;
                   resolvedPlace = true;
                 }
@@ -1450,11 +1439,6 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.code === "Escape") {
-      if (lockedStation) {
-        lockedStation = null;
-        redrawCanvas();
-        return;
-      }
       if (layersOpen) {
         layersOpen = false;
         return;
@@ -2168,7 +2152,6 @@
       {#if stPlace}
         <div
           class="station-popover"
-          class:interactive={lockedStation !== null}
           style="left: {popLeft}px; top: {popTop}px;"
           role="dialog"
           aria-label="{stPlace.name} weather"
@@ -2178,19 +2161,6 @@
               <strong>{stPlace.name}</strong>
               <span class="st-code">{stPlace.code}</span>
             </div>
-            {#if lockedStation}
-              <button
-                type="button"
-                class="st-close"
-                onclick={() => {
-                  lockedStation = null;
-                  redrawCanvas();
-                }}
-                aria-label="Close"
-              >
-                ×
-              </button>
-            {/if}
           </div>
           <div class="st-hero">
             <span class="st-icon" aria-hidden="true">
@@ -2291,7 +2261,7 @@
           <button
             type="button"
             class="pin-locate-btn"
-            onclick={handleMyLocation}
+            onclick={() => handleMyLocation(false)}
             disabled={locating}
             title="Use my current location"
             aria-label="Use my current location"
@@ -2968,10 +2938,6 @@
     pointer-events: none;
   }
 
-  .station-popover.interactive {
-    pointer-events: auto;
-  }
-
   .st-head {
     display: flex;
     align-items: center;
@@ -3004,20 +2970,6 @@
     border-radius: 4px;
     padding: 0 4px;
     letter-spacing: 0.03em;
-  }
-
-  .st-close {
-    background: transparent;
-    border: none;
-    color: #94a3b8;
-    font-size: 16px;
-    line-height: 1;
-    padding: 0 2px;
-    cursor: pointer;
-  }
-
-  .st-close:hover {
-    color: #ffffff;
   }
 
   .st-hero {

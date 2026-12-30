@@ -627,13 +627,17 @@ type CatchmentSortKey = "h24" | "h72" | "h120" | "h240" | "name";
 function summarizeCatchment(c: CatchmentForecast) {
   return {
     id: c.id,
+    parentId: c.parentId ?? null,
     name: c.name,
     region: c.region,
     group: c.group,
     areaKm2: c.areaKm2,
+    ...(c.exclusiveAreaKm2 !== undefined ? { exclusiveAreaKm2: c.exclusiveAreaKm2 } : {}),
     centroid: c.centroid,
     cellCount: c.cellCount,
     totalsMm: c.totalsMm,
+    ...(c.volumesMm3 ? { volumesMm3: c.volumesMm3 } : {}),
+    ...(c.exclusiveVolumesMm3 ? { exclusiveVolumesMm3: c.exclusiveVolumesMm3 } : {}),
     peak3hMm: c.peak3hMm,
     peak3hHour: c.peak3hHour,
     meanTemp24hC: c.meanTemp24hC,
@@ -764,7 +768,7 @@ async function handleMcp(request: Request, env: Env): Promise<Response> {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        serverInfo: { name: "nz-weather-mcp", version: "0.3.1" },
+        serverInfo: { name: "nz-weather-mcp", version: "0.3.2" },
         capabilities: { tools: {} },
       },
     });
@@ -975,7 +979,7 @@ export default {
   async fetch(
     request: Request,
     env: Env,
-    ctx?: { waitUntil(p: Promise<unknown>): void },
+    _ctx?: { waitUntil(p: Promise<unknown>): void },
   ): Promise<Response> {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
