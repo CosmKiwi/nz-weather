@@ -9,6 +9,7 @@ import type {
 
 export interface CatchmentWeightEntry {
   readonly id: string;
+  readonly parentId?: string | null;
   readonly name: string;
   readonly region: string;
   readonly group: CatchmentGroup;
@@ -95,7 +96,7 @@ export function computeCatchmentsForecast(opts: {
 
   const hours = stepFrames.map((f) => f.hour);
 
-  const catchments: CatchmentForecast[] = artifact.catchments.map((c) => {
+  const rawResults = artifact.catchments.map((c) => {
     const precipMm: number[] = [];
     const tmp2mC: (number | null)[] = [];
     const tcdcPct: (number | null)[] = [];
@@ -137,26 +138,89 @@ export function computeCatchmentsForecast(opts: {
       tcdcPct.push(cldRaw !== null ? Math.round(cldRaw) : null);
     }
 
+    const parentId = c.parentId ?? null;
+    const rawVol = {
+      h24: h24 * c.areaKm2 * 0.001,
+      h72: h72 * c.areaKm2 * 0.001,
+      h120: h120 * c.areaKm2 * 0.001,
+      h240: h240 * c.areaKm2 * 0.001,
+    };
+
     return {
-      id: c.id,
-      name: c.name,
-      region: c.region,
-      group: c.group,
-      areaKm2: c.areaKm2,
-      centroid: c.centroid,
-      cellCount: c.weights.length,
-      totalsMm: {
-        h24: round1(h24),
-        h72: round1(h72),
-        h120: round1(h120),
-        h240: round1(h240),
-      },
-      peak3hMm: round1(peak3hMm),
+      entry: c,
+      parentId,
+      h24,
+      h72,
+      h120,
+      h240,
+      rawVol,
+      peak3hMm,
       peak3hHour,
       meanTemp24hC: temp24Count > 0 ? round1(temp24Sum / temp24Count) : null,
       precipMm,
       tmp2mC,
       tcdcPct,
+    };
+  });
+
+  // Group direct children by parentId so exclusive (incremental) area & volume
+  // equal inclusive minus sum of direct children — 100% additive across any 3-level tree.
+  const directChildren = new Map<string, typeof rawResults>();
+  for (const r of rawResults) {
+    if (r.parentId) {
+      let list = directChildren.get(r.parentId);
+      if (!list) {
+        list = [];
+        directChildren.set(r.parentId, list);
+      }
+      list.push(r);
+    }
+  }
+
+  const catchments: CatchmentForecast[] = rawResults.map((r) => {
+    const c = r.entry;
+    const kids = directChildren.get(c.id) ?? [];
+    const kidsArea = kids.reduce((s, k) => s + k.entry.areaKm2, 0);
+    const exclusiveAreaKm2 = Math.max(0, c.areaKm2 - kidsArea);
+    const exclVol = (k: "h24" | "h72" | "h120" | "h240") => {
+      const childSum = kids.reduce((s, ch) => s + ch.rawVol[k], 0);
+      return round1(Math.max(0, r.rawVol[k] - childSum));
+    };
+
+    return {
+      id: c.id,
+      parentId: r.parentId,
+      name: c.name,
+      region: c.region,
+      group: c.group,
+      areaKm2: c.areaKm2,
+      exclusiveAreaKm2,
+      centroid: c.centroid,
+      cellCount: c.weights.length,
+      totalsMm: {
+        h24: round1(r.h24),
+        h72: round1(r.h72),
+        h120: round1(r.h120),
+        h240: round1(r.h240),
+      },
+      volumesMm3: {
+        h24: round1(r.rawVol.h24),
+        h72: round1(r.rawVol.h72),
+        h120: round1(r.rawVol.h120),
+        h240: round1(r.rawVol.h240),
+      },
+      exclusiveVolumesMm3: {
+        h24: exclVol("h24"),
+        h72: exclVol("h72"),
+        h120: exclVol("h120"),
+        h240: exclVol("h240"),
+      },
+      peak3hMm: round1(r.peak3hMm),
+      peak3hHour: r.peak3hHour,
+      meanTemp24hC: r.meanTemp24hC,
+      precipMm: r.precipMm,
+      tmp2mC: r.tmp2mC,
+      tcdcPct: r.tcdcPct,
     };
   });
 

@@ -343,7 +343,7 @@ function buildDaySummary(
     else skyText = "Mostly cloudy, staying dry";
   }
 
-  let windText = "";
+  let windText: string;
   if (maxWindKmh >= 55) windText = ", gale winds";
   else if (maxWindKmh >= 37) windText = ", strong winds";
   else if (maxWindKmh >= 20) windText = ", breezy";

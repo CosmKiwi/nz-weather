@@ -7,7 +7,9 @@
   "scripts": {
     "test": "bun test",
     "build:core": "bun run --cwd packages/core build",
-    "typecheck": "bun run build:core && tsc --noEmit -p packages/core/tsconfig.json && tsc --noEmit -p packages/packer/tsconfig.json && tsc --noEmit -p packages/worker/tsconfig.json && bun run build:app",
+    "typecheck": "bun run build:core && bun check -p packages/core/tsconfig.json && bun check -p packages/packer/tsconfig.json && bun check -p packages/worker/tsconfig.json && bun check -p packages/app/tsconfig.json && bun run --cwd packages/app check && bun run build:app",
+    "lint": "bun lint packages/core/src packages/packer/src packages/worker/src packages/app/src",
+    "fmt": "bun fmt packages/core/src packages/packer/src packages/worker/src packages/app/src",
     "build:grib2-crop": "cargo build --release --manifest-path packages/packer/crates/grib2-crop/Cargo.toml",
     "probe:gfs": "bun run packages/packer/src/probe.ts",
     "pack:run": "bun run packages/packer/src/cli.ts",

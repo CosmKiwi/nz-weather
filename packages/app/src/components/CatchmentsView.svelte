@@ -152,6 +152,11 @@
       header: "72h Vol",
     },
     {
+      accessorKey: "exclusiveVol72Mm3",
+      id: "exclusiveVol72Mm3",
+      header: "Excl. 72h Vol",
+    },
+    {
       accessorKey: "peak3hMm",
       id: "peak3hMm",
       header: "Peak 3h",
@@ -206,6 +211,7 @@
     initialState: {
       columnVisibility: {
         h120: false,
+        exclusiveVol72Mm3: false,
         peakRateM3s: false,
       },
     },
@@ -323,6 +329,8 @@
         return row.h240.toFixed(1);
       case "vol72Mm3":
         return row.vol72Mm3.toFixed(1);
+      case "exclusiveVol72Mm3":
+        return row.exclusiveVol72Mm3.toFixed(1);
       case "peak3hMm":
         return row.peak3hMm.toFixed(1);
       case "peakRateM3s":
@@ -344,18 +352,24 @@
     };
     const headers = [
       ...cols.map((c) => esc(String(c.columnDef.header ?? c.id))),
+      esc("Parent ID"),
       esc("Group"),
       esc("Region"),
       esc("Area (km2)"),
+      esc("Exclusive Area (km2)"),
+      esc("Excl. 72h Vol (Mm3)"),
       esc("Peak Hour (+h)"),
     ];
     const body = displayRows.map((r) => {
       const o = r.original;
       return [
         ...cols.map((c) => esc(formatRawExportCell(c.id, o))),
+        esc(o.parentId ?? ""),
         esc(o.rowKind === "scheme" ? "scheme" : o.group),
         esc(o.region),
         esc(String(o.areaKm2)),
+        esc(String(o.exclusiveAreaKm2)),
+        esc(o.exclusiveVol72Mm3.toFixed(1)),
         esc(String(o.peak3hHour)),
       ].join(delimiter);
     });
@@ -703,6 +717,10 @@
                   {:else if col.id === "vol72Mm3"}
                     <td class="col-num">
                       {o.vol72Mm3 >= 10 ? Math.round(o.vol72Mm3).toLocaleString() : o.vol72Mm3.toFixed(1)} Mm³
+                    </td>
+                  {:else if col.id === "exclusiveVol72Mm3"}
+                    <td class="col-num">
+                      {o.exclusiveVol72Mm3 >= 10 ? Math.round(o.exclusiveVol72Mm3).toLocaleString() : o.exclusiveVol72Mm3.toFixed(1)} Mm³
                     </td>
                   {:else if col.id === "peak3hMm"}
                     <td class="col-num">

@@ -102,4 +102,44 @@ describe("Catchment analytics KPIs, scheme grouping, and stacked chart data", ()
       "scheme-waiau",
     ]);
   });
+
+  test("computeCatchmentKpis sums additive exclusiveVolumesMm3 across 3-level Waitaki tree without double-counting", () => {
+    const threeLevel: CatchmentForecast[] = [
+      makeCatchment({
+        id: "waitaki",
+        parentId: null,
+        name: "Waitaki",
+        areaKm2: 11918,
+        exclusiveAreaKm2: 3478,
+        totalsMm: { h24: 5, h72: 20, h120: 30, h240: 40 },
+        volumesMm3: { h24: 59.6, h72: 238.4, h120: 357.5, h240: 476.7 },
+        exclusiveVolumesMm3: { h24: 17.4, h72: 69.6, h120: 104.3, h240: 139.1 },
+      }),
+      makeCatchment({
+        id: "benmore",
+        parentId: "waitaki",
+        name: "Lake Benmore (Upper Waitaki)",
+        areaKm2: 8440,
+        exclusiveAreaKm2: 7077,
+        totalsMm: { h24: 5, h72: 20, h120: 30, h240: 40 },
+        volumesMm3: { h24: 42.2, h72: 168.8, h120: 253.2, h240: 337.6 },
+        exclusiveVolumesMm3: { h24: 35.4, h72: 141.5, h120: 212.3, h240: 283.1 },
+      }),
+      makeCatchment({
+        id: "pukaki",
+        parentId: "benmore",
+        name: "Lake Pukaki",
+        areaKm2: 1363,
+        exclusiveAreaKm2: 1363,
+        totalsMm: { h24: 5, h72: 20, h120: 30, h240: 40 },
+        volumesMm3: { h24: 6.8, h72: 27.3, h120: 40.9, h240: 54.5 },
+        exclusiveVolumesMm3: { h24: 6.8, h72: 27.3, h120: 40.9, h240: 54.5 },
+      }),
+    ];
+
+    const kpis = computeCatchmentKpis(threeLevel);
+    // 69.6 + 141.5 + 27.3 = 238.4 Mm3 (exact Waitaki inclusive total!)
+    expect(kpis.rainVolume72hMm3).toBeCloseTo(238.4, 1);
+    expect(kpis.rainVolumeBasinCount).toBe(1);
+  });
 });
